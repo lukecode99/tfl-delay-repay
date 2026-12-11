@@ -140,8 +140,16 @@ export const DEEP_PULL_META_KEY = 'deep-pull-done-v1';
  * refunds PAID more than two months ago — invisible to both the routine
  * billing window and the 12-week refund-history page — are recovered; once
  * proven it reverts to the routine 2-month window automatically.
+ *
+ * TfL-40: bumped v1→v2. The v1 deep pull (build 99) DID fetch every month's
+ * billing CSV, but ran under the pre-TfL-39 parser that discarded the positive
+ * credit rows — so a refund PAID in a month now marked "covered" (e.g. Oct
+ * 2026, outside the routine Nov+Dec window) could never be recovered: the
+ * month is proven, so billingPeriodsForRefresh never re-requests it. Bumping
+ * the key resets coverage to empty, forcing ONE more full-history billing pass
+ * under the working parser, after which it settles back to the 2-month window.
  */
-export const BILLING_DEEP_PULL_META_KEY = 'billing-deep-pull-done-v1';
+export const BILLING_DEEP_PULL_META_KEY = 'billing-deep-pull-done-v2';
 
 /** Periods fetched per refresh pass (backfill and routine). Capped at 2 so
  * job count (cards × periods × 2) stays ≤ 32 and completes well within the
