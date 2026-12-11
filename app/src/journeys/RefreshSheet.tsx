@@ -867,6 +867,25 @@ export default function RefreshSheet({ onClose }: Props) {
           // state transition — billing is non-fatal and its delay must not
           // block or undo the journey import.
           const billingFiles = Array.isArray(msg.billingFiles) ? msg.billingFiles : [];
+          // TfL-41 diagnostic: the TfL-40 reset proved all 12 months re-fetch,
+          // yet "0 new refunds" came back while Luke's manual (Payments) export
+          // holds the +£8.70 credit. Either DownloadBillingCsv ignores the
+          // Period token (all files = current month) or it genuinely omits the
+          // credit row. One audit line per file resolves which: requested
+          // period vs the date range actually inside the file, plus a count of
+          // positive-amount rows. The October file is dumped whole (billing
+          // CSVs are tiny) so the exact bytes reach me without a share-sheet.
+          for (const bf of billingFiles) {
+            const bt = String(bf?.text ?? '');
+            const bpd = String(bf?.period ?? '');
+            const ls = bt.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+            const hdr = ls[0] ?? '';
+            const data = ls.slice(1);
+            const dts = data.map(l => (l.match(/\d{1,2}\/\d{1,2}\/\d{2,4}/) || [''])[0]).filter(Boolean);
+            const pos = data.filter(l => { const m = l.match(/(-?\d+\.\d{1,2})\s*$/); return m ? parseFloat(m[1]) > 0 : false; });
+            recordAudit('billing-file', `${bpd}: ${data.length} rows, ${dts[0] || '?'}…${dts[dts.length - 1] || '?'}, +rows ${pos.length}, hdr "${hdr.slice(0, 50)}"`);
+            if (/(^|[^0-9])10[|/]2026|oct/i.test(bpd)) recordAudit('billing-oct-dump', bt.slice(0, 500) || '(empty)');
+          }
           let billingRefunds = 0;
           for (const bf of billingFiles) {
             try {
