@@ -288,3 +288,37 @@ export function matchRefundApplicationsToJourneys(
 export function isReceivedStatus(s: RefundAppStatus): boolean {
   return s === 'submitted' || s === 'approved' || s === 'paid';
 }
+
+/**
+ * Collapse the stored applications to one row per real claim for display.
+ *
+ * The refund-history page is fetched once per card mined from MyCards and it is
+ * NOT reliably card-scoped, so the same application lands once per card (the
+ * table's dedupe key includes `card`). On top of that, Luke's repeated test
+ * re-submissions each create a fresh TfL application for the same journey, and
+ * the raw-string index treats "White City" and "White City " as distinct. All
+ * three inflate the Awaiting list into the same journey shown 4–6 times.
+ *
+ * Here we key on date + NORMALISED route only — card-independent, whitespace-
+ * and case-insensitive — and keep the strongest status (approved beats
+ * submitted), so each claim appears exactly once. Input order is preserved for
+ * the surviving rows. Purely a display concern: the table is left untouched.
+ */
+const DISPLAY_RANK: Record<RefundAppStatus, number> = {
+  paid: 4, approved: 3, submitted: 2, rejected: 1, unknown: 0,
+};
+export function dedupeApplicationsForDisplay<
+  T extends { date: string; origin: string; destination: string; status: string },
+>(apps: T[]): T[] {
+  const best = new Map<string, T>();
+  const order: string[] = [];
+  for (const a of apps) {
+    const k = `${a.date}|${norm(a.origin)}|${norm(a.destination)}`;
+    const cur = best.get(k);
+    if (!cur) { order.push(k); best.set(k, a); continue; }
+    const rNew = DISPLAY_RANK[a.status as RefundAppStatus] ?? 0;
+    const rCur = DISPLAY_RANK[cur.status as RefundAppStatus] ?? 0;
+    if (rNew > rCur) best.set(k, a);
+  }
+  return order.map(k => best.get(k)!);
+}

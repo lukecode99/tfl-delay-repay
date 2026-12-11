@@ -3,7 +3,7 @@
 import { strict as assert } from 'node:assert';
 import {
   parseRefundHistory, parseRefundDate, classifyStatus, htmlToLines,
-  matchRefundApplicationsToJourneys, isReceivedStatus,
+  matchRefundApplicationsToJourneys, isReceivedStatus, dedupeApplicationsForDisplay,
   type RefundApplication,
 } from './refund-history.ts';
 
@@ -280,6 +280,62 @@ test('end-to-end: parse the page, match Luke\'s three journeys', () => {
   const m = matchRefundApplicationsToJourneys(apps, journeys);
   assert.deepEqual([...m.keys()].sort(), [1, 2, 3]);
   assert.ok([...m.values()].every(s => s === 'submitted'));
+});
+
+// --- display dedupe (Awaiting list) ---
+const STORED = (date: string, origin: string, destination: string, status = 'submitted', card: string | null = 'c1', id = 0) =>
+  ({ id, date, origin, destination, status, card });
+
+test('display dedupe: same journey stored once per card collapses to one row', () => {
+  // Luke's screen: White City→Northolt showed 6× — one per mined card.
+  const rows = ['c1', 'c2', 'c3', 'c4', 'c5', 'c6'].map((c, i) =>
+    STORED('2026-10-28', 'White City', 'Northolt', 'submitted', c, i + 1));
+  const out = dedupeApplicationsForDisplay(rows);
+  assert.equal(out.length, 1);
+  assert.equal(out[0].origin, 'White City');
+  assert.equal(out[0].card, 'c1'); // first-seen row survives
+});
+
+test('display dedupe: whitespace/case variants of a route are one claim', () => {
+  const rows = [
+    STORED('2026-10-21', 'Great Portland Street', 'Eastcote'),
+    STORED('2026-10-21', 'great portland street ', 'EASTCOTE', 'submitted', 'c2'),
+    STORED('2026-10-21', 'Great Portland Street', ' eastcote', 'submitted', 'c3'),
+  ];
+  assert.equal(dedupeApplicationsForDisplay(rows).length, 1);
+});
+
+test('display dedupe: three distinct journeys stay three, order preserved', () => {
+  const rows = [
+    STORED('2026-10-21', 'Great Portland Street', 'Eastcote'),
+    STORED('2026-10-22', 'South Ruislip', 'White City'),
+    STORED('2026-10-28', 'White City', 'Northolt'),
+  ];
+  const out = dedupeApplicationsForDisplay(rows);
+  assert.deepEqual(out.map(r => r.date), ['2026-10-21', '2026-10-22', '2026-10-28']);
+});
+
+test('display dedupe: keeps the strongest status among duplicates', () => {
+  const rows = [
+    STORED('2026-10-28', 'White City', 'Northolt', 'submitted', 'c1'),
+    STORED('2026-10-28', 'White City', 'Northolt', 'approved', 'c2'),
+    STORED('2026-10-28', 'White City', 'Northolt', 'submitted', 'c3'),
+  ];
+  const out = dedupeApplicationsForDisplay(rows);
+  assert.equal(out.length, 1);
+  assert.equal(out[0].status, 'approved');
+});
+
+test('display dedupe: different dates on the same route are NOT merged', () => {
+  const rows = [
+    STORED('2026-10-28', 'White City', 'Northolt'),
+    STORED('2026-11-04', 'White City', 'Northolt', 'submitted', 'c2'),
+  ];
+  assert.equal(dedupeApplicationsForDisplay(rows).length, 2);
+});
+
+test('display dedupe: empty input yields empty, never throws', () => {
+  assert.deepEqual(dedupeApplicationsForDisplay([]), []);
 });
 
 console.log(`\n${n} refund-history tests passed`);

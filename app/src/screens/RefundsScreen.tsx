@@ -7,7 +7,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { FlatList, Pressable, StyleSheet, Text, View } from 'react-native';
 import { listRefundRows, listRefundApplications, totalReceivedRefunds, type StoredRefundRow, type StoredRefundApplication } from '../journeys/db';
-import { type RefundAppStatus } from '../journeys/refund-history';
+import { dedupeApplicationsForDisplay, type RefundAppStatus } from '../journeys/refund-history';
 import { formatGBP } from '../format';
 import { colors, spacing } from '../theme';
 
@@ -44,7 +44,9 @@ export default function RefundsScreen() {
   useEffect(reload, [reload]);
 
   // Applications TfL hasn't yet credited — don't re-list ones already received.
-  const pending = apps.filter(a => isPending(a.status as RefundAppStatus));
+  // Collapse per-card / re-submission / whitespace duplicates so each claim
+  // shows once (the stored table keeps every raw row; this is display-only).
+  const pending = dedupeApplicationsForDisplay(apps.filter(a => isPending(a.status as RefundAppStatus)));
 
   return (
     <View style={styles.container}>
