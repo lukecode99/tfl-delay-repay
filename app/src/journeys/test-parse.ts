@@ -1,7 +1,7 @@
 // Parser tests — run with:
 //   node --experimental-strip-types src/journeys/test-parse.ts
 import assert from 'node:assert/strict';
-import { csvRows, journeyKey, parseDate, parseStatement } from './parse.ts';
+import { csvRows, isBillingCsv, isJourneyCsv, journeyKey, parseBillingStatement, parseDate, parseStatement } from './parse.ts';
 
 let passed = 0;
 function ok(cond: boolean, msg: string) {
@@ -128,5 +128,36 @@ const WITH_REFUND = `Date,Start Time,End Time,Journey/Action,Charge,Credit,Balan
   ok(r.refunds.length === 1 && r.refunds[0].credit === 3.40, 'refund: "Service delay refund" variant detected'); }
 { const r = parseStatement(`Date,Journey/Action,Charge,Credit\n01-Jun-2026,Delay Repay,,\n`);
   ok(r.refunds.length === 0 && r.skipped === 1, 'refund: row with empty credit goes to skipped'); }
+
+// --- parseBillingStatement: real TfL payment/billing CSV (TfL-39) ---------
+// Verbatim format from Luke's "Visa - 5006 - October 2026 (Payments).csv":
+// two columns, daily travel as a NEGATIVE debit and a refund paid back as a
+// POSITIVE amount. The 28/10 day has BOTH a -8.55 charge and a +8.70 refund.
+const BILLING = `Date,Daily Charge (GBP)
+01/10/2026,-6.80
+07/10/2026,-6.80
+08/10/2026,-8.55
+13/10/2026,-12.05
+14/10/2026,-10.30
+15/10/2026,-6.80
+21/10/2026,-13.55
+22/10/2026,-8.55
+28/10/2026,-8.55
+28/10/2026,8.70
+`;
+{
+  ok(isBillingCsv(BILLING), 'billing: detected as a billing CSV (Date + charge, no journey)');
+  ok(!isJourneyCsv(BILLING), 'billing: NOT mistaken for a journey CSV');
+  const r = parseBillingStatement(BILLING, 'Visa-5006');
+  ok(r.journeys.length === 0, 'billing: no journeys from a payment statement');
+  ok(r.refunds.length === 1, 'billing: exactly one refund extracted (the +8.70 credit)');
+  ok(r.refunds[0].credit === 8.70, 'billing: refund amount is 8.70, sign preserved');
+  ok(r.refunds[0].date === '2026-10-28', 'billing: refund date parsed day-first');
+  ok(r.refunds[0].rawAction === 'Statement credit', 'billing: labelled honestly (no reason in CSV)');
+  ok(r.skipped === 9, 'billing: all nine negative daily charges skipped');
+}
+// A journey CSV must NOT be routed to the billing parser by isBillingCsv.
+ok(isJourneyCsv(CONTACTLESS_WEB) && !isBillingCsv(CONTACTLESS_WEB),
+  'billing: a journey CSV is classified as journey, not billing');
 
 console.log(`\nAll ${passed} assertions passed.`);

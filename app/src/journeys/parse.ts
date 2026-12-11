@@ -206,6 +206,66 @@ export function parseStatement(text: string, defaultCard = 'unknown'): ParseResu
   return result;
 }
 
+/**
+ * True when text is a TfL payment/billing CSV — a Date column and a charge/
+ * amount column, but NO Journey column (the inverse of isJourneyCsv). These
+ * statements list the daily sums taken from (and credited back to) the card.
+ */
+export function isBillingCsv(text: string): boolean {
+  const rows = csvRows(text);
+  return rows.some(r => {
+    const lower = r.map(c => c.toLowerCase());
+    return lower.some(c => c.includes('date'))
+      && lower.some(c => c.includes('charge') || c.includes('amount') || c.includes('credit'))
+      && !lower.some(c => c.includes('journey'));
+  });
+}
+
+/**
+ * Parse a TfL payment/billing CSV. The real-world export is two columns —
+ * "Date,Daily Charge (GBP)" — where each day's travel is a NEGATIVE debit and
+ * a refund paid back to the card is a POSITIVE amount (e.g. "28/10/2026,8.70").
+ * There is no Journey column and no reason text (the "Service Delay Refund"
+ * wording only exists in TfL's web UI, never the CSV), so parseStatement's
+ * journey-header guard rejects the whole file and the refund is lost — this is
+ * the dedicated path that captures those positive credits as refunds.
+ *
+ * Every positive amount is treated as a refund credit. A billing statement
+ * carries no description to narrow that to "Delay Repay only", so the source
+ * is labelled honestly as a statement credit rather than inventing a reason.
+ * Negatives (daily charges) and unparseable rows are counted in `skipped`.
+ */
+// eslint-disable-next-line @typescript-eslint/no-unused-vars -- kept for signature
+// parity with parseStatement(text, card); the card is applied later by insertRefunds.
+export function parseBillingStatement(text: string, _defaultCard = 'unknown'): ParseResult {
+  const rows = csvRows(text);
+  const result: ParseResult = { journeys: [], refunds: [], skipped: 0, malformed: 0, diagnosticSkips: [] };
+  const headerIdx = rows.findIndex(r => {
+    const lower = r.map(c => c.toLowerCase());
+    return lower.some(c => c.includes('date'))
+      && lower.some(c => c.includes('charge') || c.includes('amount') || c.includes('credit'))
+      && !lower.some(c => c.includes('journey'));
+  });
+  if (headerIdx === -1) return result;
+  const header = rows[headerIdx].map(c => c.trim().toLowerCase());
+  const col = (...names: string[]) => header.findIndex(h => names.some(n => h.includes(n)));
+  const ci = { date: col('date'), amount: col('charge', 'amount', 'credit') };
+  if (ci.date < 0 || ci.amount < 0) return result;
+
+  for (const r of rows.slice(headerIdx + 1)) {
+    const date = parseDate(r[ci.date] || '');
+    // Keep the sign: parseCharge() takes an absolute value, which would turn a
+    // debit into a false refund. Read the raw number directly instead.
+    const raw = (r[ci.amount] || '').replace(/[£,\s]/g, '');
+    if (!date || !raw) { result.skipped++; continue; }
+    const n = parseFloat(raw);
+    if (Number.isNaN(n) || n === 0) { result.skipped++; continue; }
+    if (n > 0) result.refunds.push({ date, credit: n, rawAction: 'Statement credit' });
+    else result.skipped++; // negative = ordinary daily travel charge
+  }
+  return result;
+}
+
 /** Dedupe key per card spec: card + tap-in datetime + origin. */
 export function journeyKey(j: ParsedJourney): string {
   return `${j.card}|${j.date}T${j.tapInTime ?? '??'}|${j.origin}`;

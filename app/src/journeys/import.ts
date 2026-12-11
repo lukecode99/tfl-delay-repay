@@ -3,7 +3,7 @@
 import * as DocumentPicker from 'expo-document-picker';
 import * as FileSystem from 'expo-file-system/legacy';
 import { autoMatchRefunds } from '../claims/auto-match';
-import { parseStatement, ParseResult } from './parse';
+import { isJourneyCsv, parseBillingStatement, parseStatement, ParseResult } from './parse';
 import { ImportSummary, insertJourneys, insertRefunds } from './db';
 
 export interface ImportOutcome extends ImportSummary {
@@ -19,7 +19,10 @@ export function importCsvText(text: string, fileName: string, period = ''): Impo
   // per-card), keeping the dedupe key stable across re-imports of the
   // same statement while separating different cards.
   const card = fileName.replace(/\.csv$/i, '').trim() || 'unknown';
-  const parsed = parseStatement(text, card);
+  // Journey statements carry a Journey column; payment/billing statements don't
+  // (just Date + Daily Charge). Route each to its parser so a manually imported
+  // billing CSV surfaces its refund credits instead of parsing to nothing.
+  const parsed = isJourneyCsv(text) ? parseStatement(text, card) : parseBillingStatement(text, card);
   const summary = insertJourneys(parsed.journeys);
   const { matched: autoMatchedRefunds } = autoMatchRefunds(parsed.refunds);
   const { inserted: refundsInserted } = insertRefunds(parsed.refunds, card, period);

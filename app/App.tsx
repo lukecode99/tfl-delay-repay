@@ -37,6 +37,7 @@ import RailJourneyEntryScreen from './src/screens/RailJourneyEntryScreen';
 import RailClaimWebScreen from './src/screens/RailClaimWebScreen';
 import AboutScreen from './src/screens/AboutScreen';
 import AuditLogScreen from './src/screens/AuditLogScreen';
+import RefundsScreen from './src/screens/RefundsScreen';
 import StatsScreen from './src/screens/StatsScreen';
 import { colors, spacing } from './src/theme';
 import { FEATURE_RAIL } from './src/config';
@@ -50,7 +51,7 @@ import { FEATURE_RAIL } from './src/config';
 // TfL-24: Stats tab — spend charts + poor-service / claimed totals.
 // About tab: TfL-terms FAQ + not-affiliated / data-on-device statements.
 // TfL-PUSH: Notifications tab — delay alert subscriptions.
-type AppMode = 'home' | 'journeys' | 'rail' | 'stats' | 'log' | 'notifications' | 'about' | 'status';
+type AppMode = 'home' | 'journeys' | 'refunds' | 'rail' | 'stats' | 'log' | 'notifications' | 'about' | 'status';
 
 // First-launch guide (16-Jul): shows once, then never again. Bump the key to
 // re-show after a flow change big enough that existing users need the tour.
@@ -318,6 +319,10 @@ export default function App() {
         )}
         {(mode === 'home' || mode === 'journeys') && autoFetching && <RefreshSheet onClose={onRefreshClose} />}
 
+        {/* Refunds (TfL-39) — refunds TfL actually paid back, read from the
+            refunds table so a credit surfaces even when it matches no journey. */}
+        {mode === 'refunds' && <RefundsScreen />}
+
         {/* Stats (TfL-24) */}
         {mode === 'stats' && <StatsScreen journeys={journeys} assessments={assessments} claims={claims} />}
 
@@ -383,6 +388,7 @@ export default function App() {
             {([
               ['home', 'Home'],
               ['journeys', 'Journeys'],
+              ['refunds', 'Refunds'],
               ...(FEATURE_RAIL ? [['rail', 'Rail']] : []),
               ['stats', 'Stats'],
               ['log', 'Log'],

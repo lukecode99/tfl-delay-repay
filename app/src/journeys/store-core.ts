@@ -163,6 +163,22 @@ export function listRefundsCore(d: DbLike): StoredRefund[] {
   return d.getAllSync<StoredRefund>('SELECT date, amount, card FROM refunds ORDER BY date') ?? [];
 }
 
+/** A refund row with display fields for the Refunds screen — every credit TfL
+ *  paid back, newest first, independent of whether it matched a journey. */
+export interface StoredRefundRow {
+  id: number;
+  date: string;
+  amount: number;
+  rawAction: string;
+  card: string;
+}
+
+export function listRefundRowsCore(d: DbLike): StoredRefundRow[] {
+  return d.getAllSync<{ id: number; date: string; amount: number; raw_action: string; card: string }>(
+    'SELECT id, date, amount, raw_action, card FROM refunds ORDER BY date DESC, id DESC',
+  ).map(r => ({ id: r.id, date: r.date, amount: r.amount, rawAction: r.raw_action, card: r.card })) ?? [];
+}
+
 // --- Refund-application persistence (TfL-36) ---
 // Delay Repay applications scraped from the refund-history page. Distinct from
 // the `refunds` table (which holds amount-bearing credit rows from billing

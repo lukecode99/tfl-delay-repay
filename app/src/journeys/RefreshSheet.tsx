@@ -59,7 +59,7 @@ import { autoMatchRefunds } from '../claims/auto-match';
 import { setClaimOutcome } from '../claims/db';
 import { getMeta, insertRefunds, insertRefundApplications, listCards, setMeta } from './db';
 import { importCsvText, ImportOutcome } from './import';
-import { isJourneyCsv, parseStatement } from './parse';
+import { isJourneyCsv, parseBillingStatement } from './parse';
 import { parseRefundHistory, htmlToLines } from './refund-history';
 import { appBuildStamp } from './app-build';
 import { saveRawStatements } from './raw-export-io';
@@ -874,7 +874,10 @@ export default function RefreshSheet({ onClose }: Props) {
               const bcard = String(bf?.card ?? '').trim() || 'unknown';
               const bperiod = String(bf?.period ?? '');
               if (looksLikeCsv(btext)) {
-                const bparsed = parseStatement(btext, bcard);
+                // Billing statements have no Journey column — parseStatement
+                // would reject them outright. parseBillingStatement reads the
+                // "Date,Daily Charge" format and captures positive credits.
+                const bparsed = parseBillingStatement(btext, bcard);
                 if (bparsed.refunds.length > 0) {
                   const { inserted: ri } = insertRefunds(bparsed.refunds, bcard, bperiod);
                   billingRefunds += ri;

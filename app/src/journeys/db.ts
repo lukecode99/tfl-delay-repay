@@ -16,6 +16,7 @@ import {
   insertRefundsCore,
   insertRefundApplicationsCore,
   listRefundsCore,
+  listRefundRowsCore,
   listRefundApplicationsCore,
   migrateLegacyImportRows,
   setMetaCore,
@@ -23,6 +24,7 @@ import {
   type ImportSummary,
   type RefundInsertSummary,
   type StoredRefund,
+  type StoredRefundRow,
   type RefundApplicationRow,
   type StoredRefundApplication,
 } from './store-core';
@@ -31,6 +33,7 @@ export type {
   ImportSummary,
   RefundInsertSummary,
   StoredRefund,
+  StoredRefundRow,
   RefundApplicationRow,
   StoredRefundApplication,
 } from './store-core';
@@ -83,6 +86,12 @@ export function totalReceivedRefunds(): number {
  *  these to journeys so refunds claimed outside the app still surface. */
 export function listRefunds(): StoredRefund[] {
   return listRefundsCore(openJourneyDb());
+}
+
+/** Every stored refund with display fields, newest first — the Refunds tab
+ *  shows these directly, so a credit surfaces even when it matches no journey. */
+export function listRefundRows(): StoredRefundRow[] {
+  return listRefundRowsCore(openJourneyDb());
 }
 
 /** Store Delay Repay applications scraped from the refund-history page (TfL-36).
