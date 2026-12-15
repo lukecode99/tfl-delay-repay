@@ -130,8 +130,17 @@ export const HISTORY_MONTHS = 12;
  * Meta key written after the first successful deep pull. Subsequent refreshes
  * check for its presence: absent → 12-month deep pull; present → 2-month
  * routine pull (current + previous month only).
+ *
+ * TfL-43: bumped v1→v2. Until this build the raw-statements export (which backs
+ * the Stats spend/split charts) was OVERWRITTEN each refresh with only the
+ * ~2-month routine window, so existing installs hold just those months. The
+ * export now accumulates, but an install whose deep pull is already "done" would
+ * never re-fetch the older months — it would only fill forward. Bumping the key
+ * resets coverage to empty, so the next few refreshes re-pull the full
+ * HISTORY_MONTHS window once (journeys dedupe on re-import, the export merges by
+ * period+card — no duplication), restoring the full history into the charts.
  */
-export const DEEP_PULL_META_KEY = 'deep-pull-done-v1';
+export const DEEP_PULL_META_KEY = 'deep-pull-done-v2';
 
 /**
  * Meta key for the one-off billing-statement deep pull (TfL-38). Same marker
