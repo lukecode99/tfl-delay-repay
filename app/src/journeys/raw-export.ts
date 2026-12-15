@@ -73,3 +73,60 @@ export function combineRawStatements(files: RawStatement[]): string {
   }
   return lines.join('\n') + '\n';
 }
+
+/** Identity of a fetched statement for accumulation: one file per period+card. */
+export function rawStatementKey(f: RawStatement): string {
+  return `${f.period ?? '?'}|${f.card ?? '?'}`;
+}
+
+/**
+ * Reverse combineRawStatements: split a stored blob back into its per-period
+ * statements, keyed off the `# ===== period=… card=… =====` banners this module
+ * writes. Lines before the first banner (the top export header) are ignored.
+ * Period tokens have no spaces ("6|2026") and card ids are hex, so the banner
+ * parses unambiguously. '?' placeholders map back to undefined. (TfL-43)
+ */
+export function parseCombinedRawStatements(blob: string): RawStatement[] {
+  if (!blob) return [];
+  const out: RawStatement[] = [];
+  let cur: RawStatement | null = null;
+  let buf: string[] = [];
+  const flush = () => {
+    if (cur) { cur.text = buf.join('\n').replace(/\s+$/, ''); out.push(cur); }
+    buf = [];
+  };
+  for (const line of blob.split(/\r?\n/)) {
+    const m = line.match(/^# ===== period=(\S*) card=(\S*) =====$/);
+    if (m) {
+      flush();
+      cur = { period: m[1] === '?' ? undefined : m[1], card: m[2] === '?' ? undefined : m[2], text: '' };
+      continue;
+    }
+    if (cur) buf.push(line);
+  }
+  flush();
+  return out;
+}
+
+/**
+ * Accumulate the raw-statements export across refreshes (TfL-43). The stored
+ * blob is the ONLY persisted copy, and a routine refresh fetches just the
+ * PASS_PERIODS window — so overwriting it shrank the Stats spend/split charts
+ * back to ~2 months every pass. Merging instead keeps the full deep-pull depth:
+ * each statement is keyed by period+card, and a freshly re-fetched period
+ * (incoming) replaces its older copy rather than duplicating it, so months
+ * never double-count. Existing-first order preserves earlier months; new
+ * periods append.
+ */
+export function mergeRawStatements(existing: RawStatement[], incoming: RawStatement[]): RawStatement[] {
+  const byKey = new Map<string, RawStatement>();
+  const order: string[] = [];
+  const add = (f: RawStatement) => {
+    const k = rawStatementKey(f);
+    if (!byKey.has(k)) order.push(k);
+    byKey.set(k, f); // later wins: incoming is added after existing
+  };
+  for (const f of existing) add(f);
+  for (const f of incoming) add(f);
+  return order.map(k => byKey.get(k)!);
+}
