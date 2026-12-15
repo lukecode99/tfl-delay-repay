@@ -6,8 +6,9 @@
 // the one screen answers both "what have I got back?" and "what's still owed?".
 import React, { useCallback, useEffect, useState } from 'react';
 import { FlatList, Pressable, StyleSheet, Text, View } from 'react-native';
-import { listRefundRows, listRefundApplications, totalReceivedRefunds, type StoredRefundRow, type StoredRefundApplication } from '../journeys/db';
+import { listRefundRows, listRefundApplications, listAllJourneys, totalReceivedRefunds, type StoredRefundRow, type StoredRefundApplication, type StoredJourney } from '../journeys/db';
 import { dedupeApplicationsForDisplay, type RefundAppStatus } from '../journeys/refund-history';
+import { resolveRefundJourney } from '../journeys/refund-match';
 import { formatGBP } from '../format';
 import { colors, spacing } from '../theme';
 
@@ -34,11 +35,13 @@ const STATUS_LABEL: Record<RefundAppStatus, string> = {
 export default function RefundsScreen() {
   const [refunds, setRefunds] = useState<StoredRefundRow[]>([]);
   const [apps, setApps] = useState<StoredRefundApplication[]>([]);
+  const [journeys, setJourneys] = useState<StoredJourney[]>([]);
   const [total, setTotal] = useState(0);
 
   const reload = useCallback(() => {
     setRefunds(listRefundRows());
     setApps(listRefundApplications());
+    setJourneys(listAllJourneys());
     setTotal(totalReceivedRefunds());
   }, []);
   useEffect(reload, [reload]);
@@ -51,7 +54,7 @@ export default function RefundsScreen() {
   return (
     <View style={styles.container}>
       <Text style={styles.title}>Refunds</Text>
-      <Text style={styles.subtitle}>Money TfL has paid back to your card. Pull in a refresh to pick up new statements.</Text>
+      <Text style={styles.subtitle}>Money TfL has paid back to your card. Where the amount matches one journey's fare we show it; flat service-charter goodwill credits carry no journey in TfL's data, so they stay unlabelled.</Text>
 
       <View style={styles.totalCard}>
         <Text style={styles.totalLabel}>Total received</Text>
@@ -90,15 +93,25 @@ export default function RefundsScreen() {
             </View>
           ) : null
         }
-        renderItem={({ item }) => (
-          <View style={styles.row}>
-            <View style={styles.rowLeft}>
-              <Text style={styles.rowReason}>{item.rawAction}</Text>
-              <Text style={styles.rowDate}>{prettyDate(item.date)}</Text>
+        renderItem={({ item }) => {
+          // Tie the credit to a journey ONLY when its amount + date uniquely
+          // identify one fare refund (same rule the Journeys "Received" chip
+          // trusts). A flat goodwill/service-charter credit matches no single
+          // fare, so it stays honestly unlabelled rather than guessing.
+          const j = resolveRefundJourney(item, journeys);
+          return (
+            <View style={styles.row}>
+              <View style={styles.rowLeft}>
+                <Text style={styles.rowReason}>{item.rawAction}</Text>
+                {j && j.destination ? (
+                  <Text style={styles.rowMatch}>for {j.origin} → {j.destination} · {prettyDate(j.date)}</Text>
+                ) : null}
+                <Text style={styles.rowDate}>paid {prettyDate(item.date)}</Text>
+              </View>
+              <Text style={styles.rowAmount}>+{formatGBP(item.amount)}</Text>
             </View>
-            <Text style={styles.rowAmount}>+{formatGBP(item.amount)}</Text>
-          </View>
-        )}
+          );
+        }}
       />
     </View>
   );
@@ -141,6 +154,7 @@ const styles = StyleSheet.create({
   rowLeft: { flex: 1, paddingRight: spacing.s },
   rowReason: { color: colors.text, fontSize: 15, fontWeight: '600' },
   rowRoute: { color: colors.text, fontSize: 15, fontWeight: '600' },
+  rowMatch: { color: colors.accentBright, fontSize: 13, marginTop: 2 },
   rowDate: { color: colors.textDim, fontSize: 13, marginTop: 2 },
   rowAmount: { color: colors.good, fontSize: 17, fontWeight: '800' },
   rowStatus: { color: colors.textDim, fontSize: 14, fontWeight: '700' },

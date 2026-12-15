@@ -52,6 +52,24 @@ function amountCorroborates(refund: number, charge?: number | null): boolean {
 }
 
 /**
+ * The single journey a refund corroborates, or null. A journey qualifies only
+ * when it precedes the refund within the window, shares the card, and the
+ * refund equals a full/half of its fare. Returns the journey ONLY when exactly
+ * one qualifies — a flat goodwill credit (no matching fare) or an ambiguous
+ * same-fare commute yields null, so the caller never points at a wrong journey
+ * ("no data beats dodgy data").
+ */
+export function resolveRefundJourney<J extends JourneyLike>(refund: RefundLike, journeys: J[]): J | null {
+  const candidates = journeys.filter(j => {
+    const d = dayDiff(refund.date, j.date);
+    if (Number.isNaN(d) || d < 0 || d > WINDOW_DAYS) return false; // journey must precede refund, within window
+    if (!sameCard(refund.card, j.card)) return false;
+    return amountCorroborates(refund.amount, j.charge);
+  });
+  return candidates.length === 1 ? candidates[0] : null;
+}
+
+/**
  * Returns the set of journey ids that a stored refund uniquely matches.
  * A journey is included only if some refund has it as its sole candidate.
  */
@@ -60,13 +78,8 @@ export function matchRefundsToJourneys(refunds: RefundLike[], journeys: JourneyL
   if (!refunds.length || !journeys.length) return received;
 
   for (const refund of refunds) {
-    const candidates = journeys.filter(j => {
-      const d = dayDiff(refund.date, j.date);
-      if (Number.isNaN(d) || d < 0 || d > WINDOW_DAYS) return false; // journey must precede refund, within window
-      if (!sameCard(refund.card, j.card)) return false;
-      return amountCorroborates(refund.amount, j.charge);
-    });
-    if (candidates.length === 1) received.add(candidates[0].id);
+    const j = resolveRefundJourney(refund, journeys);
+    if (j) received.add(j.id);
   }
   return received;
 }

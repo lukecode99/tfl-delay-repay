@@ -1,7 +1,7 @@
 // Tests for refund→journey matching (Received filter, 4-Nov).
 //   node --experimental-strip-types src/journeys/test-refund-match.ts
 import { strict as assert } from 'node:assert';
-import { matchRefundsToJourneys } from './refund-match.ts';
+import { matchRefundsToJourneys, resolveRefundJourney } from './refund-match.ts';
 
 let n = 0;
 const test = (name: string, fn: () => void) => { fn(); n++; console.log(`  ok ${name}`); };
@@ -74,6 +74,31 @@ test('two distinct refunds each tag their own unique journey', () => {
 test('empty inputs are safe', () => {
   assert.equal(matchRefundsToJourneys([], [J(1, '2026-10-01', 3.40)]).size, 0);
   assert.equal(matchRefundsToJourneys([{ date: '2026-10-05', amount: 3.40 }], []).size, 0);
+});
+
+// ── TfL-43: resolveRefundJourney (the Refunds-tab "for <route>" line) ────────
+
+test('resolve returns the single matched journey object', () => {
+  const j = resolveRefundJourney({ date: '2026-10-05', amount: 3.40, card: 'c1' }, [J(1, '2026-10-01', 3.40)]);
+  assert.equal(j?.id, 1);
+});
+
+test('resolve returns null for a flat goodwill credit (no fare matches)', () => {
+  // £8.70 Customer Charter credit against ordinary £2–4 fares → no match.
+  const journeys = [J(1, '2026-10-20', 2.80), J(2, '2026-10-22', 3.40)];
+  assert.equal(resolveRefundJourney({ date: '2026-10-28', amount: 8.70, card: 'c1' }, journeys), null);
+});
+
+test('resolve returns null when ambiguous (two same-fare journeys)', () => {
+  const journeys = [J(1, '2026-10-01', 3.40), J(2, '2026-10-02', 3.40)];
+  assert.equal(resolveRefundJourney({ date: '2026-10-05', amount: 3.40, card: 'c1' }, journeys), null);
+});
+
+test('resolve carries the journey route fields through for display', () => {
+  const journeys = [{ id: 9, date: '2026-07-02', charge: 2.30, card: 'c1', origin: 'White City', destination: 'Northolt' }];
+  const j = resolveRefundJourney({ date: '2026-07-04', amount: 2.30, card: 'c1' }, journeys);
+  assert.equal(j?.origin, 'White City');
+  assert.equal(j?.destination, 'Northolt');
 });
 
 console.log(`\n${n} refund-match tests passed`);
