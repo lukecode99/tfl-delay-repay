@@ -14,7 +14,7 @@ export interface ImportOutcome extends ImportSummary {
   refundsInserted: number;    // new refund credit rows persisted this import
 }
 
-export function importCsvText(text: string, fileName: string, period = ''): ImportOutcome {
+export function importCsvText(text: string, fileName: string, period = '', cardDisplayId: string | null = null): ImportOutcome {
   // Card id defaults to the statement filename (contactless exports are
   // per-card), keeping the dedupe key stable across re-imports of the
   // same statement while separating different cards.
@@ -22,7 +22,11 @@ export function importCsvText(text: string, fileName: string, period = ''): Impo
   // Journey statements carry a Journey column; payment/billing statements don't
   // (just Date + Daily Charge). Route each to its parser so a manually imported
   // billing CSV surfaces its refund credits instead of parsing to nothing.
-  const parsed = isJourneyCsv(text) ? parseStatement(text, card) : parseBillingStatement(text, card);
+  // TfL-CARDID: the fetch URL's CardDisplayId (when known) is stamped on every
+  // parsed journey so card-select can later file the claim against that exact
+  // card rather than guessing from the last-4. Manual picker/share imports pass
+  // null — those rows fall back to last-4 + a manual card tap.
+  const parsed = isJourneyCsv(text) ? parseStatement(text, card, cardDisplayId) : parseBillingStatement(text, card);
   const summary = insertJourneys(parsed.journeys);
   const { matched: autoMatchedRefunds } = autoMatchRefunds(parsed.refunds);
   const { inserted: refundsInserted } = insertRefunds(parsed.refunds, card, period);

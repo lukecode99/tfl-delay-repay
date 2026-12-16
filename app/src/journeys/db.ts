@@ -19,6 +19,7 @@ import {
   listRefundRowsCore,
   listRefundApplicationsCore,
   migrateLegacyImportRows,
+  migrateCardDisplayIdColumn,
   setMetaCore,
   totalRefundsCore,
   type ImportSummary,
@@ -52,6 +53,7 @@ export function openJourneyDb(): SQLite.SQLiteDatabase {
   ensureMetaSchema(db);
   ensureRefundSchema(db);
   ensureRefundApplicationSchema(db);
+  migrateCardDisplayIdColumn(db); // idempotent TfL-CARDID: add card_display_id to pre-column installs
   migrateLegacyImportRows(db); // idempotent TfL-8 cleanup of pre-hotfix rows
   return db;
 }
@@ -117,6 +119,7 @@ const ROW_TO_JOURNEY = (r: any): StoredJourney => ({
   charge: r.charge,
   incomplete: !!r.incomplete,
   rawAction: r.raw_action,
+  cardDisplayId: r.card_display_id ?? null,
   importedAt: r.imported_at,
 });
 

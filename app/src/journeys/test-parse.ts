@@ -52,6 +52,17 @@ const OYSTER = `Date,Start Time,End Time,Journey/Action,Charge,Credit,Balance,No
     'oyster: quoted action with apostrophe + ampersand');
 }
 
+// --- TfL-43: parseStatement threads a per-journey CardDisplayId --------
+{
+  const CID = 'e225b16876ad472d905a74a3fa9e682f';
+  const r = parseStatement(OYSTER, 'oyster-123', CID);
+  ok(r.journeys.length === 3, 'cardDisplayId: journeys still parse with a 3rd arg');
+  ok(r.journeys.every((j) => j.cardDisplayId === CID), 'cardDisplayId: stamped on every journey');
+  // default (no 3rd arg) leaves it null for legacy callers
+  const legacy = parseStatement(OYSTER, 'oyster-123');
+  ok(legacy.journeys.every((j) => j.cardDisplayId === null), 'cardDisplayId: null when not supplied');
+}
+
 // --- parseStatement: contactless variant (no-touch in action text) ------
 const CONTACTLESS = `Date,Journey/Action,Charge,Card
 05/06/2026,Victoria to Brixton,3.10,Visa-4242

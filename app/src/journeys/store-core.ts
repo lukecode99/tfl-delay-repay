@@ -32,12 +32,29 @@ export function ensureJourneySchema(d: DbLike): void {
       charge REAL,
       incomplete INTEGER NOT NULL DEFAULT 0,
       raw_action TEXT NOT NULL,
-      imported_at TEXT NOT NULL
+      imported_at TEXT NOT NULL,
+      card_display_id TEXT
     );
     CREATE UNIQUE INDEX IF NOT EXISTS idx_journeys_dedupe
       ON journeys (card, date, IFNULL(tap_in_time, ''), origin);
     CREATE INDEX IF NOT EXISTS idx_journeys_date ON journeys (date);
   `);
+}
+
+/**
+ * TfL-CARDID migration: add the nullable `card_display_id` column to journey
+ * tables created before the column existed. Idempotent — guarded by a
+ * PRAGMA table_info check so it is a no-op once the column is present, and so
+ * it runs at every db open without erroring on the second pass. Legacy rows
+ * keep a NULL id and fall back to card last-4 + a manual card tap at claim
+ * time; a later re-import of the same statement backfills the id in place
+ * (see insertJourneysCore).
+ */
+export function migrateCardDisplayIdColumn(d: DbLike): { added: boolean } {
+  const cols = d.getAllSync<{ name: string }>('PRAGMA table_info(journeys)');
+  if (cols.some(c => c.name === 'card_display_id')) return { added: false };
+  d.execSync('ALTER TABLE journeys ADD COLUMN card_display_id TEXT');
+  return { added: true };
 }
 
 /**
@@ -264,28 +281,42 @@ export function insertJourneysCore(d: DbLike, journeys: ParsedJourney[], now: st
         // the update would collide with it and is skipped; the insert below
         // then counts the incoming row as a duplicate, and the stale broken
         // row is swept by migrateLegacyImportRows at next open.
+        // COALESCE on card_display_id: a non-null incoming id backfills a
+        // legacy row, but a null incoming id never erases an id we already hold.
         const up = d.runSync(
           `UPDATE OR IGNORE journeys
-           SET tap_in_time = ?, tap_out_time = ?, destination = ?, charge = ?, incomplete = ?, raw_action = ?, imported_at = ?
+           SET tap_in_time = ?, tap_out_time = ?, destination = ?, charge = ?, incomplete = ?, raw_action = ?, imported_at = ?,
+               card_display_id = COALESCE(?, card_display_id)
            WHERE card = ? AND date = ? AND origin = ? AND IFNULL(destination, '') = IFNULL(?, '')
              AND tap_in_time IS NULL`,
           j.tapInTime, j.tapOutTime, j.destination, j.charge, j.incomplete ? 1 : 0, j.rawAction, now,
+          j.cardDisplayId ?? null,
           j.card, j.date, j.origin, j.destination,
         );
         if (up.changes > 0) { summary.upgraded++; continue; }
       }
       const res = d.runSync(
         `INSERT OR IGNORE INTO journeys
-           (card, date, tap_in_time, tap_out_time, origin, destination, charge, incomplete, raw_action, imported_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           (card, date, tap_in_time, tap_out_time, origin, destination, charge, incomplete, raw_action, imported_at, card_display_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         j.card, j.date, j.tapInTime, j.tapOutTime, j.origin, j.destination,
-        j.charge, j.incomplete ? 1 : 0, j.rawAction, now,
+        j.charge, j.incomplete ? 1 : 0, j.rawAction, now, j.cardDisplayId ?? null,
       );
       if (res.changes > 0) {
         summary.inserted++;
         if (j.incomplete) summary.incomplete++;
       } else {
         summary.duplicates++;
+        // Backfill: an existing dedupe-matched row with no id gets this
+        // import's id (legacy row re-seen via a fetch that now carries one).
+        if (j.cardDisplayId) {
+          d.runSync(
+            `UPDATE journeys SET card_display_id = ?
+             WHERE card = ? AND date = ? AND IFNULL(tap_in_time, '') = IFNULL(?, '') AND origin = ?
+               AND card_display_id IS NULL`,
+            j.cardDisplayId, j.card, j.date, j.tapInTime, j.origin,
+          );
+        }
       }
     }
   });

@@ -78,6 +78,7 @@ function runSelect(opts: {
   html?: string; // documentElement.innerHTML for the DOM-scan fallback
   cards?: Array<{ id: string; status?: 'active' | 'expired' | 'unknown'; last4?: string; href?: string }>; // TfL-33/34 DOM mock
   claimLast4?: string | null; // TfL-34: the claim journey's card last-4
+  claimCardId?: string | null; // TfL-43: the claim journey's own CardDisplayId (authoritative)
   fetchResolves?: boolean; // true → onFulfilled, false → onRejected
   fetchOk?: boolean; // HTTP response.ok (default true → 2xx)
   fetchStatus?: number; // HTTP status code passed to .then
@@ -141,7 +142,7 @@ function runSelect(opts: {
     if (opts.autoPoll) { for (let i = 0; i < 12 && !cleared; i++) fn(); }
     return 1;
   };
-  new Function('window', 'document', 'location', 'fetch', 'setInterval', 'clearInterval', buildCardSelectScript(opts.preferred, opts.claimLast4))(
+  new Function('window', 'document', 'location', 'fetch', 'setInterval', 'clearInterval', buildCardSelectScript(opts.preferred, opts.claimLast4, opts.claimCardId))(
     win, doc, location, fetch, setInterval, clearInterval,
   );
   return { posted, fetched, located: location.href === startHref ? null : location.href };
@@ -385,16 +386,76 @@ ok(lastFourOf(null) === '' && lastFourOf(undefined) === '', 'lastFourOf tolerate
   ok(!!r.fetched && r.fetched.opts.body.indexOf('cardDisplayId=' + CARD_A) >= 0, 'no last-4 match but one active → still selects the active card');
 }
 
-// (h) learned card still outranks a last-4 match.
+// ── TfL-43: per-journey CardDisplayId is authoritative; fix the preferred-over-last4 bug ──
+
+// (h) BUGFIX — a learned `preferred` whose OWN last-4 disagrees with the claim must
+// NO LONGER override the claim's last-4 match. Before TfL-43 the global preferred
+// card outranked the last-4 tiebreaker, so a claim for the 5006 card was filed
+// against the 1234 card. Now the last-4 match (CARD_B) wins and preferred is demoted.
 {
   const r = runSelect({
     preferred: CARD_A, token: TOKEN, claimLast4: '5006',
+    cards: [
+      { id: CARD_A, status: 'active', last4: '1234' }, // the (wrong) learned preferred
+      { id: CARD_B, status: 'active', last4: '5006' }, // the card the claim is actually for
+    ],
+  });
+  ok(!!r.fetched && r.fetched.opts.body.indexOf('cardDisplayId=' + CARD_B) >= 0, 'preferred no longer overrides the claim last-4 match (picks CARD_B)');
+  ok(r.fetched!.opts.body.indexOf('cardDisplayId=' + CARD_A) < 0, 'the mismatched preferred is NOT filed against');
+}
+
+// (i) a valid per-journey claimCardId present on the page wins over BOTH preferred
+// and a last-4 match — it is the exact card this journey was imported from.
+{
+  const r = runSelect({
+    preferred: CARD_A, token: TOKEN, claimLast4: '5006', claimCardId: CARD_C,
+    cards: [
+      { id: CARD_A, status: 'active', last4: '1234' }, // learned preferred
+      { id: CARD_B, status: 'active', last4: '5006' }, // last-4 match
+      { id: CARD_C, status: 'active', last4: '5006' }, // the journey's own card
+    ],
+  });
+  ok(!!r.fetched && r.fetched.opts.body.indexOf('cardDisplayId=' + CARD_C) >= 0, 'claimCardId is authoritative — beats preferred and last-4 match');
+  ok(r.located === CLAIM_APPLY_PATH + '?cardDisplayId=' + CARD_C, 'claimCardId → Apply with its id, no tap');
+}
+
+// (i2) a claimCardId that is NOT on the page is ignored (legacy/foreign id) and we
+// fall back to the last-4 tiebreaker — never POST an id MyCards never listed.
+{
+  const absent = 'cccccccccccccccccccccccccccccccc';
+  const r = runSelect({
+    preferred: null, token: TOKEN, claimLast4: '5006', claimCardId: absent,
     cards: [
       { id: CARD_A, status: 'active', last4: '1234' },
       { id: CARD_B, status: 'active', last4: '5006' },
     ],
   });
-  ok(!!r.fetched && r.fetched.opts.body.indexOf('cardDisplayId=' + CARD_A) >= 0, 'learned card wins over a last-4 match');
+  ok(!!r.fetched && r.fetched.opts.body.indexOf('cardDisplayId=' + CARD_B) >= 0, 'absent claimCardId → ignored, last-4 match used');
+  ok(r.fetched!.opts.body.indexOf(absent) < 0, 'an off-page claimCardId never leaves the device');
+}
+
+// (j) preferred STILL breaks a shared-last-4 tie when it is consistent with the
+// claim (its own last-4 equals the claim's) — this is where a learned card is useful
+// and must survive the demotion. Two cards share 5006; preferred is one of them.
+{
+  const r = runSelect({
+    preferred: CARD_A, token: TOKEN, claimLast4: '5006',
+    cards: [
+      { id: CARD_A, status: 'active', last4: '5006' }, // preferred AND matches the claim
+      { id: CARD_B, status: 'active', last4: '5006' }, // shares the last-4
+    ],
+  });
+  ok(!!r.fetched && r.fetched.opts.body.indexOf('cardDisplayId=' + CARD_A) >= 0, 'consistent preferred breaks a shared-last-4 tie (picks CARD_A)');
+}
+
+// (k) legacy row with no claimCardId and no preferred, single active card → still
+// selects it (the null-id fallback path keeps working for pre-TfL-43 journeys).
+{
+  const r = runSelect({
+    preferred: null, token: TOKEN, claimLast4: null, claimCardId: null,
+    cards: [ { id: CARD_A, status: 'active', last4: '1234' } ],
+  });
+  ok(!!r.fetched && r.fetched.opts.body.indexOf('cardDisplayId=' + CARD_A) >= 0, 'legacy null-id journey, single active → still selects it');
 }
 
 console.log(`\ntest-card-select: all ${passed} assertions passed`);

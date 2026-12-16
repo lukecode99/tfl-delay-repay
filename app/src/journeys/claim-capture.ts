@@ -38,6 +38,52 @@ export function isCaptureWorthy(url: string): boolean {
   return !/^(?:javascript|data|blob|about):/i.test(u); // relative → same-origin
 }
 
+/** Keys whose VALUE must never appear in a log — credentials, anti-forgery
+ * tokens, one-time codes. Shared by the native render path and mirrored inline
+ * in the injected ES5 script (which must stay self-contained). */
+const SECRET_KEY = /pass|pwd|secret|token|mfa|verificationcode|otp|\bcode\b|csrf/i;
+
+/** True when a query-string / form key names something sensitive. Pure. */
+export function isSecretKey(name: unknown): boolean {
+  return SECRET_KEY.test(String(name ?? ''));
+}
+
+/** Redact credential-ish query parameters from a URL so a captured or shared
+ * log line can never leak a token in the query string (e.g. a TfL
+ * __RequestVerificationToken or an OAuth ?code=). Path and benign params are
+ * left intact; the fragment is preserved untouched. Pure — no runtime imports. */
+export function redactUrl(url: unknown): string {
+  const u = String(url ?? '');
+  const q = u.indexOf('?');
+  if (q < 0) return u;
+  const base = u.slice(0, q);
+  const rest = u.slice(q + 1);
+  const h = rest.indexOf('#');
+  const query = h < 0 ? rest : rest.slice(0, h);
+  const frag = h < 0 ? '' : rest.slice(h);
+  const redacted = query.replace(/([^&=]+)=([^&]*)/g, (_m, k: string, v: string) => {
+    let key = k;
+    try { key = decodeURIComponent(k); } catch { /* keep raw */ }
+    return SECRET_KEY.test(key) ? `${k}=[redacted]` : `${k}=${v}`;
+  });
+  return `${base}?${redacted}${frag}`;
+}
+
+/** Absolute URL on a TfL host (any subdomain). Used to gate which WebView
+ * messages the app will trust. Pure. */
+export function isTflHostUrl(url: unknown): boolean {
+  const u = String(url ?? '');
+  return /^https?:\/\/[^/]*\btfl\.gov\.uk(?:[:/]|$)/i.test(u);
+}
+
+/** True for a TfL identity / sign-in origin, where the traffic capture must
+ * never install (the user types credentials there). The injected script checks
+ * each frame's own hostname against the same rule. Pure. */
+export function isSignInHost(hostname: unknown): boolean {
+  const h = String(hostname ?? '').toLowerCase();
+  return /^(account|login|auth|signin)\./.test(h) || /b2clogin\.com$/.test(h);
+}
+
 /** One captured request, as posted back by the injected script. */
 export type NetCapture = {
   type: 'net-capture';
@@ -51,7 +97,7 @@ export type NetCapture = {
 /** Render a capture as one audit-log detail line: method, URL, then the
  * body on its own line so the Log tab's share-as-text keeps it intact. */
 export function describeCapture(msg: { kind?: unknown; method?: unknown; url?: unknown; body?: unknown; status?: unknown }): string {
-  const head = `[${String(msg.kind ?? '?')}] ${String(msg.method ?? '?')} ${String(msg.url ?? '')}`
+  const head = `[${String(msg.kind ?? '?')}] ${String(msg.method ?? '?')} ${redactUrl(msg.url)}`
     + (typeof msg.status === 'number' ? ` → ${msg.status}` : '');
   const body = typeof msg.body === 'string' && msg.body !== '' ? msg.body.slice(0, BODY_CAP) : '';
   return body === '' ? head : `${head}\n${body}`;
@@ -87,6 +133,14 @@ export function buildNetCaptureScript(): string {
     var win = window;
     if (win.__tflNetCapture) { return; }
     win.__tflNetCapture = true;
+    // TfL-43: never install the capture on a TfL identity / sign-in frame — that
+    // is where the user types credentials. Each frame checks its OWN hostname
+    // (injectedJavaScriptForMainFrameOnly is false, so this runs per frame).
+    // Mirror of the native isSignInHost().
+    try {
+      var host = String((win.location && win.location.hostname) || '').toLowerCase();
+      if (/^(account|login|auth|signin)\\./.test(host) || /b2clogin\\.com$/.test(host)) { return; }
+    } catch (e) { }
     var CAP = ${BODY_CAP};
     var worthy = function (u) {
       u = String(u == null ? '' : u);
@@ -104,8 +158,26 @@ export function buildNetCaptureScript(): string {
         if (win.ReactNativeWebView) { win.ReactNativeWebView.postMessage(JSON.stringify(msg)); }
       } catch (e) { }
     };
+    // Mirror of the native redactUrl(): strip credential-ish query params so a
+    // token in a URL never leaves the page. Single choke-point for URLs, as the
+    // body path below is the single choke-point for bodies.
+    var redactUrl = function (u) {
+      u = String(u == null ? '' : u);
+      var q = u.indexOf('?');
+      if (q < 0) { return u; }
+      var base = u.slice(0, q);
+      var rest = u.slice(q + 1);
+      var h = rest.indexOf('#');
+      var query = h < 0 ? rest : rest.slice(0, h);
+      var frag = h < 0 ? '' : rest.slice(h);
+      query = query.replace(/([^&=]+)=([^&]*)/g, function (_, k, v) {
+        var key; try { key = decodeURIComponent(k); } catch (e) { key = k; }
+        return secret(key) ? k + '=[redacted]' : k + '=' + v;
+      });
+      return base + '?' + query + frag;
+    };
     var post = function (kind, method, url, body, status) {
-      var msg = { type: 'net-capture', kind: kind, method: String(method || 'GET').toUpperCase(), url: String(url) };
+      var msg = { type: 'net-capture', kind: kind, method: String(method || 'GET').toUpperCase(), url: redactUrl(url) };
       if (typeof body === 'string' && body !== '') { msg.body = body.slice(0, CAP); }
       if (typeof status === 'number') { msg.status = status; }
       report(msg);

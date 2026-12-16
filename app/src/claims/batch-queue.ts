@@ -24,6 +24,9 @@ export interface BatchItem {
   card: string | null;
   /** Last-4 used to pick the card on MyCards; '' when unknown. */
   last4: string;
+  /** TfL-CARDID: the 32-hex CardDisplayId stored on this journey at import, or
+   *  null for legacy rows. Drives card-select and the direct-apply shortcut. */
+  cardDisplayId?: string | null;
   origin: string;
   destination: string;
   date: string; // YYYY-MM-DD
@@ -109,6 +112,7 @@ export interface CandidateInput {
   origin: string;
   destination: string | null;
   card: string | null;
+  cardDisplayId?: string | null; // TfL-CARDID: 32-hex id stored on the journey, or null
   eligible: boolean; // Delay Repay verdict === 'eligible'
   claimed: boolean; // any claim row exists
   value: number | null;
@@ -133,6 +137,7 @@ export function batchCandidates(
       journeyId: j.id,
       card: j.card,
       last4: lastFourOf(j.card),
+      cardDisplayId: j.cardDisplayId ?? null,
       origin: j.origin,
       destination: j.destination as string,
       date: j.date,
@@ -169,7 +174,15 @@ function goTo(s: BatchState, index: number): Step {
   if (!next) return { state: { ...s, index, phase: 'done' }, effects: [] };
   // Same card already in TfL's session → straight to the form. Otherwise
   // (or when the card is unknown) re-run selection from MyCards.
-  const direct = s.sessionCard != null && s.sessionCardId != null && next.last4 !== '' && next.last4 === s.sessionCard;
+  // TfL-CARDID: key the shortcut on CardDisplayId equality, not last-4. Two
+  // different cards can share a last-4 (Luke's account lists several), so a
+  // last-4 match let the shortcut file the NEXT journey against whichever card
+  // happened to be in session. Requiring id-equality means no shortcut unless
+  // this journey's OWN stored id matches the session card — and no shortcut at
+  // all when the id is absent (legacy rows re-run selection from MyCards).
+  const direct = s.sessionCardId != null
+    && next.cardDisplayId != null
+    && next.cardDisplayId.toLowerCase() === s.sessionCardId.toLowerCase();
   return {
     state: { ...s, index, phase: 'loading', directApply: direct },
     effects: [{ kind: 'navigate', url: direct ? applyUrlFor(s.sessionCardId as string) : MYCARDS_URL }],

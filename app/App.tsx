@@ -207,6 +207,7 @@ export default function App() {
         origin: j.origin,
         destination: j.destination ?? null,
         card: j.card ?? null,
+        cardDisplayId: j.cardDisplayId ?? null,
         eligible: assessments.get(j.id)?.status === 'eligible',
         claimed: claims.has(j.id),
         value: assessments.get(j.id)?.refundValue ?? null,

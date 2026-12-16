@@ -34,7 +34,8 @@ import {
   rowsToCsv,
 } from './autofetch';
 import { appendAudit, AUDIT_LOG_KEY } from './audit-log';
-import { buildNetCaptureScript, describeCapture } from './claim-capture';
+import { buildNetCaptureScript, describeCapture, isTflHostUrl } from './claim-capture';
+import { DIAGNOSTICS_ENABLED } from '../diagnostics';
 import {
   BILLING_DEEP_PULL_META_KEY,
   billingPeriodsForRefresh,
@@ -700,6 +701,11 @@ export default function RefreshSheet({ onClose }: Props) {
 
   const onCaptureMessage = (event: any) => {
     try {
+      // TfL-43: only trust messages from a TfL origin. The WebView posts the
+      // source frame's URL on each message; a non-TfL frame (an ad iframe, an
+      // injected third-party script) must never reach the parse/import path.
+      const srcUrl = String(event?.nativeEvent?.url ?? '');
+      if (srcUrl && !isTflHostUrl(srcUrl)) return;
       const msg = JSON.parse(event.nativeEvent.data);
       // TfL-20: the capture WebView instruments the page's own traffic —
       // fetch/XHR/form posts land here and go straight to the audit log, so
@@ -719,7 +725,9 @@ export default function RefreshSheet({ onClose }: Props) {
         return;
       }
       const fromUrl = extractCardDisplayId(String(msg.url ?? ''));
-      const outcome = importCsvText(text, `${pickCardId(listCards(), fromUrl ?? undefined)}.csv`);
+      // TfL-CARDID: stamp the fetch URL's CardDisplayId on the imported rows so
+      // a later claim files against that exact card, not a last-4 guess.
+      const outcome = importCsvText(text, `${pickCardId(listCards(), fromUrl ?? undefined)}.csv`, '', fromUrl);
       outcomeRef.current = mergeOutcome(outcomeRef.current, outcome);
       recordAudit('capture-imported', outcome.parsed.journeys.length === 0
         ? `0 journeys (skipped ${outcome.parsed.skipped}) — header "${(text.split(/\r?\n/)[0] ?? '').slice(0, 120)}"`
@@ -735,6 +743,11 @@ export default function RefreshSheet({ onClose }: Props) {
 
   const onMessage = (event: any) => {
     try {
+      // TfL-43: same host-allowlist as onCaptureMessage. Sign-in pages live on
+      // account.tfl.gov.uk, which IS a TfL host, so the paused-page scan still
+      // works there — we only reject frames that are not TfL at all.
+      const srcUrl = String(event?.nativeEvent?.url ?? '');
+      if (srcUrl && !isTflHostUrl(srcUrl)) return;
       const msg = JSON.parse(event.nativeEvent.data);
       if (msg.type === 'paused-page-scan') {
         // TfL-SIGNIN-DIRECT (criterion 6): log which classifier fired, what
@@ -807,7 +820,11 @@ export default function RefreshSheet({ onClose }: Props) {
               // Keep the raw text so the user can export the unparsed statements
               // (TfL-23) — including rows the importer skips as non-rail.
               rawFiles.push({ period: filePeriod, card: fileCard, text });
-              const outcome = importCsvText(text, `${pickCardId(existingCards, fileCard || undefined)}.csv`, filePeriod);
+              // TfL-CARDID: in direct mode f.card is already the raw 32-hex id;
+              // otherwise recover it from the file's fetch URL. null for neither.
+              const fileCardId = extractCardDisplayId(String(f?.url ?? ''))
+                ?? (/^[0-9a-fA-F]{32}$/.test(fileCard) ? fileCard : null);
+              const outcome = importCsvText(text, `${pickCardId(existingCards, fileCard || undefined)}.csv`, filePeriod, fileCardId);
               outcomeRef.current = mergeOutcome(outcomeRef.current, outcome);
               inserted += outcome.inserted;
               // Per-file audit (TfL-19): a zero-parse file logs its header
@@ -1017,7 +1034,10 @@ export default function RefreshSheet({ onClose }: Props) {
           const csv = msg.status === 'csv' ? String(msg.text ?? '') : rowsToCsv(msg.rows ?? []);
           // Filename → card id: reuse the id previous imports stored so the
           // dedupe index treats auto-fetched rows as the same statement.
-          const outcome = importCsvText(csv, `${pickCardId(listCards())}.csv`);
+          // TfL-CARDID: only the csv status carries a fetch URL with the id;
+          // harvested rows (status 'rows') have no URL, so leave it null.
+          const harvestCardId = msg.status === 'csv' && msg.url ? extractCardDisplayId(String(msg.url)) : null;
+          const outcome = importCsvText(csv, `${pickCardId(listCards())}.csv`, '', harvestCardId);
           outcomeRef.current = mergeOutcome(outcomeRef.current, outcome);
           recordAudit('imported', `${outcome.inserted} new journeys`);
           setMeta(LAST_REFRESH_KEY, new Date().toISOString()); // TfL-35: refresh stamp gates auto-reject
@@ -1111,7 +1131,10 @@ export default function RefreshSheet({ onClose }: Props) {
               // posts) so one manual claim reveals the claim endpoint and
               // payload for later direct submission. Re-injected per page
               // load; the script's own window flag stops double-patching.
-              injectedJavaScript={buildNetCaptureScript()}
+              // TfL-43: only inject on diagnostic builds (TestFlight). On the
+              // public App Store build the traffic capture is not installed at
+              // all, and the script itself refuses to run on sign-in frames.
+              injectedJavaScript={DIAGNOSTICS_ENABLED ? buildNetCaptureScript() : ''}
               onNavigationStateChange={(nav: { url?: string; canGoBack?: boolean }) => {
                 if (nav?.url && nav.url !== urlRef.current) {
                   urlRef.current = String(nav.url);

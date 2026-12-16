@@ -12,6 +12,10 @@ export interface ParsedJourney {
   charge: number | null; // £; null when the row carries no charge
   incomplete: boolean; // missing tap-out — flagged, never dropped
   rawAction: string; // original Journey/Action text, for display/debugging
+  // TfL-CARDID: the 32-hex CardDisplayId the row was fetched under, when the
+  // caller knows it (direct/capture/harvest fetch URLs carry it). null for
+  // legacy imports and billing statements — the card last-4 is the fallback.
+  cardDisplayId: string | null;
 }
 
 export interface ParsedRefund {
@@ -117,7 +121,7 @@ export function isJourneyCsv(text: string): boolean {
  * counted in `skipped`. Journeys without a tap-out are kept with
  * `incomplete: true`.
  */
-export function parseStatement(text: string, defaultCard = 'unknown'): ParseResult {
+export function parseStatement(text: string, defaultCard = 'unknown', cardDisplayId: string | null = null): ParseResult {
   const rows = csvRows(text);
   const result: ParseResult = { journeys: [], refunds: [], skipped: 0, malformed: 0, diagnosticSkips: [] };
   const headerIdx = rows.findIndex(r => {
@@ -201,6 +205,7 @@ export function parseStatement(text: string, defaultCard = 'unknown'): ParseResu
       charge: parseCharge(ci.charge >= 0 ? r[ci.charge] : undefined),
       incomplete,
       rawAction: action,
+      cardDisplayId,
     });
   }
   return result;

@@ -22,7 +22,8 @@ import type { StoredJourney } from '../journeys/db';
 import { getMeta, setMeta } from '../journeys/db';
 import { appendAudit, AUDIT_LOG_KEY } from '../journeys/audit-log';
 import { appBuildStamp } from '../journeys/app-build';
-import { buildNetCaptureScript, describeCapture } from '../journeys/claim-capture';
+import { buildNetCaptureScript, describeCapture, isTflHostUrl } from '../journeys/claim-capture';
+import { DIAGNOSTICS_ENABLED } from '../diagnostics';
 import { colors, spacing } from '../theme';
 
 interface Props {
@@ -159,6 +160,11 @@ export default function ClaimWebScreen({ journey, assessment, onDone }: Props) {
 
   const onMessage = (event: any) => {
     try {
+      // TfL-43: only trust messages posted from a TfL origin. The WebView can
+      // navigate to third-party pages (OAuth, captcha vendors); a non-TfL page
+      // must not be able to drive card-learning / confirmation handling here.
+      const srcUrl = String(event?.nativeEvent?.url ?? '');
+      if (srcUrl && !isTflHostUrl(srcUrl)) return;
       const msg = JSON.parse(event.nativeEvent.data);
       // TfL-20: instrumented page traffic → straight to the audit log.
       if (msg.type === 'net-capture') {
@@ -312,7 +318,13 @@ export default function ClaimWebScreen({ journey, assessment, onDone }: Props) {
         // in an iframe); the script's window flag stops double-patching.
         // TfL-26: also scan for the claim confirmation page so we can offer to
         // mark the claim submitted. Both IIFEs end "; true;" — safe to concat.
-        injectedJavaScript={buildNetCaptureScript() + '\n' + buildClaimConfirmScanScript()}
+        // TfL-43: the traffic capture is a diagnostic surface — only installed on
+        // internal/TestFlight builds (DIAGNOSTICS). The script additionally
+        // refuses to install on any TfL sign-in / account frame (see
+        // buildNetCaptureScript's host guard), so credentials are never
+        // instrumented even while diagnostics are on. The confirmation scan is
+        // non-sensitive and always runs.
+        injectedJavaScript={(DIAGNOSTICS_ENABLED ? buildNetCaptureScript() + '\n' : '') + buildClaimConfirmScanScript()}
         injectedJavaScriptForMainFrameOnly={false}
         onNavigationStateChange={(nav: { url?: string; canGoBack?: boolean }) => {
           setCanGoBack(!!nav?.canGoBack);
@@ -374,7 +386,10 @@ export default function ClaimWebScreen({ journey, assessment, onDone }: Props) {
             recordAudit('card-select-inject', url);
             // TfL-34: pass the claim's last-4 so the steer can split several
             // travel-ready cards by matching it to each card's last-4.
-            webRef.current?.injectJavaScript(buildCardSelectScript(primaryCardId, claimLast4));
+            // TfL-43: also pass the journey's OWN CardDisplayId — when present
+            // and on the page it is authoritative and wins outright, fixing the
+            // case where a global "preferred" card outranked the real last-4.
+            webRef.current?.injectJavaScript(buildCardSelectScript(primaryCardId, claimLast4, journey.cardDisplayId ?? null));
             return;
           }
           // TfL-34: once the Apply form loads, auto-fill it (once) so the user

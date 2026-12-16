@@ -8,6 +8,10 @@ import {
   buildNetCaptureScript,
   describeCapture,
   isCaptureWorthy,
+  isSecretKey,
+  isSignInHost,
+  isTflHostUrl,
+  redactUrl,
   type NetCapture,
 } from './claim-capture.ts';
 
@@ -49,17 +53,58 @@ ok(describeCapture({ kind: 'xhr', method: 'POST', url: '/x', body: 'z'.repeat(BO
   === `[xhr] POST /x\n`.length + BODY_CAP,
   'describe: body truncated to BODY_CAP');
 
+// --- TfL-43: redactUrl — credential query params never leave the device ---
+ok(redactUrl('/DelayRepay/Submit') === '/DelayRepay/Submit',
+  'redactUrl: no query string → unchanged');
+ok(redactUrl('https://account.tfl.gov.uk/oauth2/authorize?client_id=app&code=abc123&state=x')
+  === 'https://account.tfl.gov.uk/oauth2/authorize?client_id=app&code=[redacted]&state=x',
+  'redactUrl: OAuth ?code= redacted, client_id/state kept');
+ok(redactUrl('https://contactless.tfl.gov.uk/Card/SelectedCard?__RequestVerificationToken=CfDJ8abc&cardDisplayId=e225b16876ad472d905a74a3fa9e682f')
+  === 'https://contactless.tfl.gov.uk/Card/SelectedCard?__RequestVerificationToken=[redacted]&cardDisplayId=e225b16876ad472d905a74a3fa9e682f',
+  'redactUrl: anti-forgery token redacted, cardDisplayId (needed for debug, not a secret) kept');
+ok(redactUrl('/x?token=aaa#section=pwd=keepme') === '/x?token=[redacted]#section=pwd=keepme',
+  'redactUrl: fragment is preserved untouched (not treated as query)');
+ok(isSecretKey('__RequestVerificationToken') && isSecretKey('otp') && isSecretKey('code')
+  && !isSecretKey('cardDisplayId') && !isSecretKey('postcode'),
+  'isSecretKey: token/otp/code match; cardDisplayId and postcode do not');
+
+// --- TfL-43: isTflHostUrl — only trust WebView messages from a TfL origin ---
+ok(isTflHostUrl('https://contactless.tfl.gov.uk/DelayRepay/Submit'),
+  'isTflHostUrl: contactless.tfl.gov.uk is trusted');
+ok(isTflHostUrl('https://tfl.gov.uk/fares/refunds') && isTflHostUrl('http://account.tfl.gov.uk/signin'),
+  'isTflHostUrl: apex and account subdomain, http or https, both trusted');
+ok(!isTflHostUrl('https://tfl.gov.uk.evil.com/Submit'),
+  'isTflHostUrl: a look-alike host (tfl.gov.uk.evil.com) is NOT trusted');
+ok(!isTflHostUrl('https://nottfl.gov.uk/x') && !isTflHostUrl('') && !isTflHostUrl(null),
+  'isTflHostUrl: non-TfL host, empty and null all rejected');
+
+// --- TfL-43: isSignInHost — never capture on an identity/sign-in origin ---
+ok(isSignInHost('account.tfl.gov.uk') && isSignInHost('login.example.com')
+  && isSignInHost('auth.foo.com') && isSignInHost('signin.bar.com'),
+  'isSignInHost: account/login/auth/signin subdomains all match');
+ok(isSignInHost('lukeidp.b2clogin.com') && isSignInHost('tfl.B2CLOGIN.com'),
+  'isSignInHost: any *.b2clogin.com (Azure AD B2C) matches, case-insensitive');
+ok(!isSignInHost('contactless.tfl.gov.uk') && !isSignInHost('tfl.gov.uk') && !isSignInHost(''),
+  'isSignInHost: ordinary TfL hosts and empty do not match');
+
+// describeCapture runs the same redaction on the render path (defence in depth
+// for any row already stored unredacted by an older build).
+ok(describeCapture({ kind: 'fetch', method: 'GET', url: '/signin?otp=654321&next=/Apply', status: 302 })
+  === '[fetch] GET /signin?otp=[redacted]&next=/Apply → 302',
+  'describe: redacts a credential query param in the URL');
+
 // --- the injected interceptor, run against a stub DOM ---
 type Msg = NetCapture;
 function runScript(over: {
   fetch?: any;
   XMLHttpRequest?: any;
+  hostname?: string;
 } = {}) {
   const posted: Msg[] = [];
   const submitListeners: Array<(ev: any) => void> = [];
   const win: any = {
     ReactNativeWebView: { postMessage: (s: string) => posted.push(JSON.parse(s)) },
-    location: { href: 'https://contactless.tfl.gov.uk/DelayRepay' },
+    location: { href: 'https://contactless.tfl.gov.uk/DelayRepay', hostname: over.hostname ?? 'contactless.tfl.gov.uk' },
     URLSearchParams: class {}, // instanceof checks only
     FormData: class {},
     document: {
@@ -288,6 +333,55 @@ async function main() {
     ok(posted.length === 1 && posted[0].body ===
       'pwd=[redacted]&code=[redacted]&postcode=SW1A1AA',
       'secret: pwd and standalone code redacted; postcode kept (no word boundary match)');
+  }
+
+  // injected script redacts a credential query param in the captured URL
+  {
+    const sent: any[] = [];
+    class XHR {
+      open(_m: string, _u: string) { }
+      send(body: any) { sent.push(body); }
+    }
+    const { win, posted } = runScript({ XMLHttpRequest: XHR });
+    const x = new win.XMLHttpRequest();
+    x.open('GET', 'https://account.tfl.gov.uk/signin?__RequestVerificationToken=CfDJ8abc&next=%2FApply');
+    x.send(null);
+    ok(posted.length === 1
+      && posted[0].url === 'https://account.tfl.gov.uk/signin?__RequestVerificationToken=[redacted]&next=%2FApply',
+      'inject: a token in the request URL is redacted at the post() choke point');
+  }
+
+  // TfL-43: the capture refuses to install on a sign-in / identity frame — any
+  // request made there is never seen, so credentials cannot be captured at all.
+  {
+    class XHR {
+      open(_m: string, _u: string) { }
+      send(_body: any) { }
+    }
+    const { win, posted } = runScript({ XMLHttpRequest: XHR, hostname: 'account.tfl.gov.uk' });
+    const x = new win.XMLHttpRequest();
+    x.open('POST', 'https://account.tfl.gov.uk/signin');
+    x.send('username=luke&password=hunter2');
+    // XHR.prototype was never wrapped (guard returned before patching), so even
+    // a non-redacted body produces no post at all.
+    ok(posted.length === 0,
+      'inject: capture does NOT install on a sign-in host (account.*) — nothing posted');
+  }
+
+  // TfL-43: and it DOES install on an ordinary TfL frame (b2clogin check is for
+  // identity hosts only, not the fares/contactless origins we read).
+  {
+    const sent: any[] = [];
+    class XHR {
+      open(_m: string, _u: string) { }
+      send(body: any) { sent.push(body); }
+    }
+    const { win, posted } = runScript({ XMLHttpRequest: XHR, hostname: 'contactless.tfl.gov.uk' });
+    const x = new win.XMLHttpRequest();
+    x.open('POST', 'https://contactless.tfl.gov.uk/DelayRepay/Submit');
+    x.send('journeyDate=2026-07-01');
+    ok(posted.length === 1 && posted[0].url === 'https://contactless.tfl.gov.uk/DelayRepay/Submit',
+      'inject: capture DOES install on an ordinary TfL host (contactless.*)');
   }
 
   console.log(`\n${passed} assertions passed`);

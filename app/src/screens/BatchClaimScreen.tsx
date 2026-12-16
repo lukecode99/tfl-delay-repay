@@ -87,7 +87,7 @@ export default function BatchClaimScreen({ candidates, journeyById, assessments,
         webRef.current?.injectJavaScript(`window.location.href = ${JSON.stringify(fx.url)}; true;`);
       } else if (fx.kind === 'inject') {
         if (fx.script === 'card-select') {
-          webRef.current?.injectJavaScript(buildCardSelectScript(preferredCardId, item?.last4 ?? ''));
+          webRef.current?.injectJavaScript(buildCardSelectScript(preferredCardId, item?.last4 ?? '', item?.cardDisplayId ?? null));
         } else if (fx.script === 'fill' && item) {
           const journey = journeyById.get(item.journeyId);
           if (journey) {

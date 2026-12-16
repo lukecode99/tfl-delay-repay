@@ -15,9 +15,13 @@ function eq(a: unknown, b: unknown, msg: string) { assert.deepEqual(a, b, msg); 
 
 const TFL = 'https://contactless.tfl.gov.uk';
 const CID = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+const CID2 = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
 const APPLY_WITH_ID = `${TFL}/ServiceDelayRefunds/Apply?cardDisplayId=${CID}`;
+// TfL-CARDID: the direct-apply shortcut now keys on cardDisplayId, so items
+// default to carrying CID; same-card cases share it, different-card cases
+// override (CID2 or null).
 const item = (id: number, last4: string, over: Partial<BatchItem> = {}): BatchItem => ({
-  journeyId: id, card: `Visa ending in ${last4}`, last4, origin: 'A', destination: 'B',
+  journeyId: id, card: `Visa ending in ${last4}`, last4, cardDisplayId: CID, origin: 'A', destination: 'B',
   date: '2026-12-01', value: 2.8, daysLeft: 10, ...over,
 });
 function run(s: BatchState, events: BatchEvent[]): Step {
@@ -55,9 +59,12 @@ const picked = batchCandidates([
 eq(picked.map(p => p.journeyId), [3, 1, 8, 2], 'eligible+unclaimed+open only; grouped by card, most urgent group first');
 eq(picked.map(p => p.last4), ['1111', '1111', '2222', '2222'], 'last4 derived from the card label');
 eq(batchCandidates(Array.from({ length: 15 }, (_, i) => cand(i + 1, {})), dl, lastFourOf).length, MAX_BATCH, 'capped at MAX_BATCH');
+// TfL-CARDID: the per-journey CardDisplayId threads through to the BatchItem.
+eq(batchCandidates([cand(1, { cardDisplayId: CID })], dl, lastFourOf)[0].cardDisplayId, CID, 'cardDisplayId carried onto the queue item');
+eq(batchCandidates([cand(1, {})], dl, lastFourOf)[0].cardDisplayId, null, 'absent cardDisplayId defaults to null');
 
 // ── happy path: two claims on the same card ──────────────────────────────────
-let s = startBatch([item(1, '1111'), item(2, '1111'), item(3, '2222')]);
+let s = startBatch([item(1, '1111'), item(2, '1111'), item(3, '2222', { cardDisplayId: CID2 })]);
 let st = stepBatch(s, { type: 'loaded', url: `${TFL}/MyCards` });
 eq(st.state.phase, 'selecting-card', 'MyCards → selecting-card');
 eq(st.effects, [{ kind: 'inject', script: 'card-select' }], 'MyCards injects card-select once');
@@ -95,6 +102,22 @@ eq(stepBatch(st.state, { type: 'loaded', url: `${TFL}/ServiceDelayRefunds/Error`
 eq(stepBatch({ ...s, sessionCardId: null }, { type: 'next' }).effects, [{ kind: 'navigate', url: MYCARDS_URL }], 'no known card id → MyCards');
 st = stepBatch(st.state, { type: 'loaded', url: `${TFL}/MyCards` });
 eq(st.effects, [{ kind: 'inject', script: 'card-select' }], 'bounce to MyCards → card-select');
+
+// ── TfL-CARDID: the direct-apply shortcut keys on CardDisplayId, not last-4 ───
+// Two journeys share a last-4 but sit on DIFFERENT cards (the real account has
+// several cards ending the same). The shortcut must NOT fire — it would file
+// the second claim against whichever card is in session.
+s = { ...startBatch([item(1, '1111'), item(2, '1111', { cardDisplayId: CID2 })]), phase: 'submitted', sessionCard: '1111', sessionCardId: CID, outcomes: { 1: 'submitted' } };
+eq(stepBatch(s, { type: 'next' }).effects, [{ kind: 'navigate', url: MYCARDS_URL }],
+  'same last-4 but different CardDisplayId → MyCards, never a direct skip');
+// Matching id → shortcut fires.
+s = { ...startBatch([item(1, '1111'), item(2, '1111', { cardDisplayId: CID })]), phase: 'submitted', sessionCard: '1111', sessionCardId: CID, outcomes: { 1: 'submitted' } };
+eq(stepBatch(s, { type: 'next' }).effects, [{ kind: 'navigate', url: applyUrlFor(CID) }],
+  'matching CardDisplayId → straight to Apply');
+// Legacy row (no stored id) → never a shortcut, even on a last-4 match.
+s = { ...startBatch([item(1, '1111'), item(2, '1111', { cardDisplayId: null })]), phase: 'submitted', sessionCard: '1111', sessionCardId: CID, outcomes: { 1: 'submitted' } };
+eq(stepBatch(s, { type: 'next' }).effects, [{ kind: 'navigate', url: MYCARDS_URL }],
+  'legacy row with no CardDisplayId → MyCards for a fresh selection');
 
 // ── sign-out mid-batch resumes at the same item ──────────────────────────────
 s = { ...startBatch([item(1, '1111'), item(2, '1111')]), index: 1, phase: 'filling', sessionCard: '1111', outcomes: { 1: 'submitted' } };

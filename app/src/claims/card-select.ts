@@ -111,18 +111,32 @@ function safeCardId(id: string | null | undefined): string {
 
 /**
  * Builds the ES5 script injected into the MyCards page to select the card and
- * steer to the Apply form. `preferredId` is the CardDisplayId we already hold
- * (from statement links); when it isn't a valid 32-hex id the script scans the
- * page for one instead.
+ * steer to the Apply form.
+ *
+ * Three card signals, strongest first (TfL-CARDID):
+ *   - `claimCardId`  — the exact 32-hex CardDisplayId stored on THIS journey at
+ *     import (from its fetch URL). Authoritative: it IS the card the journey
+ *     was taken on, so it outranks everything when present in the page DOM.
+ *   - `claimLast4`   — the journey card's last-4; narrows to the single active
+ *     card matching it.
+ *   - `preferredId`  — a CardDisplayId we LEARNED from a past manual tap. This
+ *     is the user's last choice, NOT necessarily this claim's card, so it is
+ *     now demoted below the two claim-specific signals and only wins when it is
+ *     consistent with this claim (its last-4 matches, or the claim has no
+ *     last-4 to contradict it). This is the pre-existing wrong-card fix.
+ * When no signal is decisive the script posts `ambiguous-cards` and the user
+ * taps — never a guess (filing against the wrong card is worse than one tap).
  */
-export function buildCardSelectScript(preferredId?: string | null, claimLast4?: string | null): string {
+export function buildCardSelectScript(preferredId?: string | null, claimLast4?: string | null, claimCardId?: string | null): string {
   const pref = safeCardId(preferredId);
+  const claimId = safeCardId(claimCardId);
   const claim4m = /(\d{3,4})/.exec(String(claimLast4 || ''));
   const claim4 = claim4m ? claim4m[1] : '';
   return `(function () {
   if (window.__tflCardSelect) { return; }
   var post = function (o) { try { if (window.ReactNativeWebView) { window.ReactNativeWebView.postMessage(JSON.stringify(o)); } } catch (e) {} };
   var preferred = ${JSON.stringify(pref)};
+  var claimId = ${JSON.stringify(claimId)};
   var claimLast4 = ${JSON.stringify(claim4)};
   // TfL-28 DIAG (12-Oct): on a warm session the steer posted nothing back —
   // no 'posting', no 'timeout'. One unconditional probe so the log shows
@@ -242,16 +256,27 @@ export function buildCardSelectScript(preferredId?: string | null, claimLast4?: 
           if (last4[active[mi].toLowerCase()] === claimLast4) { matchActive.push(active[mi]); }
         }
       }
-      // Pick, in order: a card we learned from a manual tap (if still listed) wins;
-      // else the single travel-ready card whose last-4 matches this claim; else the
-      // single travel-ready card; else the sole card. With several viable cards and
-      // no decisive signal we must NOT guess — filing against the wrong card is
-      // worse than one tap (TfL's own per-card Apply link works).
+      // Pick, in order (TfL-CARDID — see buildCardSelectScript doc):
+      //  1. this claim's OWN stored CardDisplayId, if present in the page DOM —
+      //     authoritative, it is the card the journey was taken on;
+      //  2. the single travel-ready card whose last-4 matches this claim;
+      //  3. a card we LEARNED from a manual tap, but ONLY when it is consistent
+      //     with this claim (its last-4 matches, or the claim gives no last-4) —
+      //     demoted so a stale "last tapped" card can no longer override the
+      //     claim's own last-4 (the pre-existing wrong-card bug);
+      //  4. the single travel-ready card; 5. the sole card.
+      // With several viable cards and no decisive signal we must NOT guess —
+      // filing against the wrong card is worse than one tap (TfL's own per-card
+      // Apply link works).
       var id = '';
-      if (/^[0-9a-fA-F]{32}$/.test(preferred) && html.indexOf(preferred) >= 0) {
-        id = preferred;
+      var preferredOk = /^[0-9a-fA-F]{32}$/.test(preferred) && html.indexOf(preferred) >= 0
+        && (!claimLast4 || last4[preferred.toLowerCase()] === claimLast4);
+      if (/^[0-9a-fA-F]{32}$/.test(claimId) && html.indexOf(claimId) >= 0) {
+        id = claimId;
       } else if (matchActive.length === 1) {
         id = matchActive[0];
+      } else if (preferredOk) {
+        id = preferred;
       } else if (active.length === 1) {
         id = active[0];
       } else if (ids.length === 1) {

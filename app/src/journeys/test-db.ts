@@ -10,6 +10,7 @@ import {
   type DbLike,
   ensureJourneySchema,
   insertJourneysCore,
+  migrateCardDisplayIdColumn,
   migrateLegacyImportRows,
 } from './store-core.ts';
 
@@ -254,6 +255,42 @@ test('end-to-end build-4 scenario: broken import → migration → re-import is 
   const rows = allRows(d);
   assert.equal(rows.length, 2, 'zero ?? duplicates after re-import');
   assert.ok(rows.every(x => x.tap_in_time !== null && x.charge > 0));
+});
+
+// ── TfL-43: per-journey CardDisplayId column + migration ──────────────────────
+
+test('card_display_id: migration is idempotent and PRAGMA-guarded', () => {
+  const d = makeDb();
+  ensureJourneySchema(d); // fresh schema already carries the column
+  assert.deepEqual(migrateCardDisplayIdColumn(d), { added: false }, 'fresh schema → nothing to add');
+  // simulate a legacy table that predates the column
+  const legacy = makeDb();
+  legacy.execSync(`CREATE TABLE journeys (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, card TEXT NOT NULL, date TEXT NOT NULL,
+    tap_in_time TEXT, tap_out_time TEXT, origin TEXT NOT NULL, destination TEXT,
+    charge REAL NOT NULL, incomplete INTEGER NOT NULL,
+    raw_action TEXT NOT NULL, imported_at TEXT NOT NULL)`);
+  assert.deepEqual(migrateCardDisplayIdColumn(legacy), { added: true }, 'legacy table → column added');
+  assert.deepEqual(migrateCardDisplayIdColumn(legacy), { added: false }, 'second run is a no-op');
+});
+
+test('card_display_id round-trips on insert and backfills a legacy null row', () => {
+  const CID = 'e225b16876ad472d905a74a3fa9e682f';
+  const d = makeDb();
+  ensureJourneySchema(d);
+  // legacy import: no id captured → stored null
+  insertJourneysCore(d, [journey()], NOW);
+  let row = d.getFirstSync<{ card_display_id: string | null }>('SELECT card_display_id FROM journeys');
+  assert.equal(row!.card_display_id, null, 'legacy journey stores null id');
+  // re-import of the SAME journey now carrying the real CardDisplayId backfills it
+  const s = insertJourneysCore(d, [journey({ cardDisplayId: CID })], NOW);
+  assert.equal(s.duplicates, 1, 'same journey → duplicate, not a new row');
+  row = d.getFirstSync<{ card_display_id: string | null }>('SELECT card_display_id FROM journeys');
+  assert.equal(row!.card_display_id, CID, 'duplicate-path backfill wrote the id onto the existing row');
+  // a later import WITHOUT an id must never erase the stored id (COALESCE)
+  insertJourneysCore(d, [journey()], NOW);
+  row = d.getFirstSync<{ card_display_id: string | null }>('SELECT card_display_id FROM journeys');
+  assert.equal(row!.card_display_id, CID, 'null id never erases a stored id');
 });
 
 console.log(`test-db: all ${passed} tests passed`);

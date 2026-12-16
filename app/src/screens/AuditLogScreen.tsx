@@ -10,6 +10,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Alert, FlatList, Pressable, Share, StyleSheet, Text, View } from 'react-native';
 import { AUDIT_LOG_KEY, type AuditEntry, clearedAudit, formatAudit, formatAuditLine, isWithinDays, parseAudit } from '../journeys/audit-log';
 import { getMeta, setMeta } from '../journeys/db';
+import { DIAGNOSTICS_ENABLED } from '../diagnostics';
 import { colors, spacing } from '../theme';
 
 // null = All time. The number is a window of calendar days up to today.
@@ -88,9 +89,13 @@ export default function AuditLogScreen() {
       </View>
 
       <View style={styles.buttonRow}>
-        <Pressable style={[styles.button, styles.buttonRowItem]} onPress={onShare} disabled={!visible.length}>
-          <Text style={styles.buttonText}>Share as text</Text>
-        </Pressable>
+        {/* TfL-43: the raw-log export is a diagnostic surface — hidden on the
+            public App Store build (DIAGNOSTICS off), kept on TestFlight. */}
+        {DIAGNOSTICS_ENABLED && (
+          <Pressable style={[styles.button, styles.buttonRowItem]} onPress={onShare} disabled={!visible.length}>
+            <Text style={styles.buttonText}>Share as text</Text>
+          </Pressable>
+        )}
         <Pressable style={[styles.buttonSecondary, styles.buttonRowItem]} onPress={reload}>
           <Text style={styles.buttonSecondaryText}>Reload</Text>
         </Pressable>
