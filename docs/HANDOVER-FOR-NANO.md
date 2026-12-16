@@ -14,7 +14,7 @@ If anything conflicts with how things really behave on device or at TfL, say so 
 | UX redesign (Home / Journeys / Money / More) | Wireframes only, not built | [Design canvas](https://claude.ai/artifact/Qy97eEtXQZsvePB8sV7seP) |
 | Delay alerts | Analysis and proposed fixes only, **no alerts code changed** | [Alerts doc](https://claude.ai/artifact/HiLsX7TfiSCPpp8325BWCb) |
 
-**Merging:** `feature/session-keepalive` contains both code changes (two commits on top of
+**Merging:** `feature/session-keepalive` contains both code changes and this file (on top of
 `7dd5fed`). Merging it alone ships both. Merge `feature/batch-claim` alone if you want batch
 claiming without the keep-alive.
 Compare: https://github.com/lukecode99/tfl-delay-repay/compare/main...feature/session-keepalive
