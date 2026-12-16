@@ -22,7 +22,8 @@ import {
   isCompleteJourneyConfirmPage,
   isCompleteJourneyFormPage,
 } from '../claims/complete-journey-fill';
-import { buildNetCaptureScript, describeCapture } from '../journeys/claim-capture';
+import { buildNetCaptureScript, describeCapture, isTflHostUrl, redactUrlsInText } from '../journeys/claim-capture';
+import { DIAGNOSTICS_ENABLED } from '../diagnostics';
 import { appendAudit, AUDIT_LOG_KEY, clearedAudit, formatAudit, parseAudit } from '../journeys/audit-log';
 import { getClaim, markClaimed } from '../claims/db';
 import { getMeta, setMeta } from '../journeys/db';
@@ -82,7 +83,7 @@ export default function OverchargeWebScreen({ journey, overcharge, onDone }: Pro
 
   const recordAudit = (tag: string, detail?: string) => {
     try {
-      setMeta(AUDIT_LOG_KEY, appendAudit(getMeta(AUDIT_LOG_KEY), { at: new Date().toISOString(), tag, detail }));
+      setMeta(AUDIT_LOG_KEY, appendAudit(getMeta(AUDIT_LOG_KEY), { at: new Date().toISOString(), tag, detail: detail == null ? detail : redactUrlsInText(detail) }));
     } catch { /* capture only */ }
   };
 
@@ -128,6 +129,8 @@ export default function OverchargeWebScreen({ journey, overcharge, onDone }: Pro
 
   const onMessage = (event: any) => {
     try {
+      // Same TfL-only, fail-closed guard as the claim and refresh screens.
+      if (!isTflHostUrl(String(event?.nativeEvent?.url ?? ''))) return;
       const msg = JSON.parse(event.nativeEvent.data);
       if (msg.type === 'net-capture') {
         recordAudit('overcharge-capture', describeCapture(msg));
@@ -259,7 +262,8 @@ export default function OverchargeWebScreen({ journey, overcharge, onDone }: Pro
         source={{ uri: journey.card ? correctableJourneysUrl(journey.card) : CONTACTLESS_CARDS_URL }}
         style={styles.web}
         onMessage={onMessage}
-        injectedJavaScript={buildNetCaptureScript()}
+        // Traffic capture only on diagnostic (TestFlight) builds, as on the claim screen.
+        injectedJavaScript={DIAGNOSTICS_ENABLED ? buildNetCaptureScript() : ''}
         injectedJavaScriptForMainFrameOnly={false}
         sharedCookiesEnabled={true}
         incognito={false}

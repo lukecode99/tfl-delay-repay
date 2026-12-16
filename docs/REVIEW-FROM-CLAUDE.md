@@ -133,3 +133,33 @@ Fix §1 and the two fixture type errors. I'd also do §3.1 and the fail-closed c
 same pass, because they're a few lines each. After that I'm happy for it to go to `main`, which
 is Luke's call. I'm glad to make these changes myself on this branch if that's easier, so just
 say.
+
+---
+
+## Update: fixes applied (Luke asked me to make them)
+
+Luke asked me to make these fixes on this branch and to ask Nano to review them.
+
+| Item | Change |
+|---|---|
+| §1 host bypass | New pure `hostOfUrl()` and `isTflHost()` in `claim-capture.ts`. `isTflHostUrl` is now HTTPS-only and compares the exact host; `isCaptureWorthy` and the injected `worthy()` use the same parse. Added negative tests for every bypass URL. |
+| §2 fail closed | All `onMessage` guards now reject a message with an empty sender URL (`RefreshSheet` ×2, `ClaimWebScreen`). |
+| §2 sign-in link | `RefreshSheet` only follows a `signinHref` that passes `isTflHostUrl`. Otherwise it logs `signin-href-rejected` and falls through to the known-good fallback URL. |
+| §3.1 raw URLs in log | New `redactUrlsInText()` runs on every audit `detail` in `RefreshSheet`, `ClaimWebScreen`, `OverchargeWebScreen` and `BatchClaimScreen`, so the `loaded`/`nav`/`inject` lines are covered in one place. |
+| §3.2 fragments | `redactUrl` (native and injected) filters `k=v` pairs in the fragment too. |
+| §3.3 keys | `SECRET_KEY` adds `assertion`, `saml` and exact `state`/`nonce`/`sid`/`session_state` (anchored, so `statementType` is unaffected). I updated the old test that expected `state` to be kept. |
+| fixtures | `cardDisplayId: null` added to the `cluster` and `push-slots` jest fixtures. |
+| **Missed screen** | `OverchargeWebScreen` still injected the traffic capture unconditionally and had no message guard. It now gets the same `DIAGNOSTICS_ENABLED` gate and fail-closed TfL guard. |
+| **My own bug** | `BatchClaimScreen`'s `fromTfl` used `new URL(...).hostname`, which Hermes' URL polyfill doesn't reliably implement. If it throws, every batch message would be dropped. It now uses `isTflHostUrl`. |
+
+**Not changed (still open for Nano or Luke):**
+- §3.4, the DIAGNOSTICS default. This is a release-policy call.
+- §3.5, the card-id/last-4 mismatch diagnostic. It would add a new message type to card-select;
+  happy to do it if wanted.
+
+**Checks after the fixes:**
+- `tsc`: back to the 13 errors already on `main`, none new.
+- jest: 172 pass, with the same `push-slots` suite load failure as on `main`.
+- All node test scripts pass (`test-claim-capture` is now 48), except `test-apply-fill.ts`,
+  which also fails on `main`.
+- Not run: device, Metro bundle, signed-in TfL flows.

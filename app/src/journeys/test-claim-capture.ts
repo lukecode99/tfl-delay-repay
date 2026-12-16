@@ -12,6 +12,7 @@ import {
   isSignInHost,
   isTflHostUrl,
   redactUrl,
+  redactUrlsInText,
   type NetCapture,
 } from './claim-capture.ts';
 
@@ -27,6 +28,8 @@ ok(isCaptureWorthy('https://contactless.tfl.gov.uk/DelayRepay/Submit')
   && isCaptureWorthy('https://account.tfl.gov.uk/api/claim')
   && isCaptureWorthy('http://www.tfl.gov.uk/x'),
   'worthy: any tfl.gov.uk subdomain over http or https');
+ok(!isCaptureWorthy('https://evil.com?x.tfl.gov.uk/') && !isCaptureWorthy('https://x.tfl.gov.uk:@evil.com/'),
+  'worthy: query/userinfo look-alikes are not TfL');
 ok(isCaptureWorthy('/DelayRepay/Submit') && isCaptureWorthy('DelayRepay?x=1'),
   'worthy: relative URLs (same-origin) are kept');
 ok(!isCaptureWorthy('https://www.google-analytics.com/collect')
@@ -57,22 +60,42 @@ ok(describeCapture({ kind: 'xhr', method: 'POST', url: '/x', body: 'z'.repeat(BO
 ok(redactUrl('/DelayRepay/Submit') === '/DelayRepay/Submit',
   'redactUrl: no query string → unchanged');
 ok(redactUrl('https://account.tfl.gov.uk/oauth2/authorize?client_id=app&code=abc123&state=x')
-  === 'https://account.tfl.gov.uk/oauth2/authorize?client_id=app&code=[redacted]&state=x',
-  'redactUrl: OAuth ?code= redacted, client_id/state kept');
+  === 'https://account.tfl.gov.uk/oauth2/authorize?client_id=app&code=[redacted]&state=[redacted]',
+  'redactUrl: OAuth ?code= and ?state= redacted, client_id kept');
 ok(redactUrl('https://contactless.tfl.gov.uk/Card/SelectedCard?__RequestVerificationToken=CfDJ8abc&cardDisplayId=e225b16876ad472d905a74a3fa9e682f')
   === 'https://contactless.tfl.gov.uk/Card/SelectedCard?__RequestVerificationToken=[redacted]&cardDisplayId=e225b16876ad472d905a74a3fa9e682f',
   'redactUrl: anti-forgery token redacted, cardDisplayId (needed for debug, not a secret) kept');
 ok(redactUrl('/x?token=aaa#section=pwd=keepme') === '/x?token=[redacted]#section=pwd=keepme',
-  'redactUrl: fragment is preserved untouched (not treated as query)');
+  'redactUrl: a non-secret fragment key keeps its value');
+ok(redactUrl('https://account.tfl.gov.uk/cb#id_token=abc&code=xyz&tab=2')
+  === 'https://account.tfl.gov.uk/cb#id_token=[redacted]&code=[redacted]&tab=2',
+  'redactUrl: OAuth tokens in the FRAGMENT are redacted too (implicit/hybrid flow)');
+ok(redactUrl('https://x.tfl.gov.uk/p?a=1&nonce=n#access_token=t')
+  === 'https://x.tfl.gov.uk/p?a=1&nonce=[redacted]#access_token=[redacted]',
+  'redactUrl: query and fragment both filtered');
+ok(isSecretKey('state') && isSecretKey('nonce') && isSecretKey('SAMLResponse') && !isSecretKey('statementType'),
+  'isSecretKey: exact state/nonce and SAML match; statementType does not');
 ok(isSecretKey('__RequestVerificationToken') && isSecretKey('otp') && isSecretKey('code')
   && !isSecretKey('cardDisplayId') && !isSecretKey('postcode'),
   'isSecretKey: token/otp/code match; cardDisplayId and postcode do not');
 
+ok(redactUrlsInText('nav https://account.tfl.gov.uk/a?id_token_hint=J&p=1 then https://x.tfl.gov.uk/b#code=C done')
+  === 'nav https://account.tfl.gov.uk/a?id_token_hint=[redacted]&p=1 then https://x.tfl.gov.uk/b#code=[redacted] done',
+  'redactUrlsInText: every URL in a log line is redacted, surrounding text kept');
+ok(redactUrlsInText('phase=paused classifier=none') === 'phase=paused classifier=none',
+  'redactUrlsInText: text without URLs unchanged');
+
 // --- TfL-43: isTflHostUrl — only trust WebView messages from a TfL origin ---
 ok(isTflHostUrl('https://contactless.tfl.gov.uk/DelayRepay/Submit'),
   'isTflHostUrl: contactless.tfl.gov.uk is trusted');
-ok(isTflHostUrl('https://tfl.gov.uk/fares/refunds') && isTflHostUrl('http://account.tfl.gov.uk/signin'),
-  'isTflHostUrl: apex and account subdomain, http or https, both trusted');
+ok(isTflHostUrl('https://tfl.gov.uk/fares/refunds') && isTflHostUrl('https://account.tfl.gov.uk:443/signin'),
+  'isTflHostUrl: apex and account subdomain (with a port) trusted');
+ok(!isTflHostUrl('http://account.tfl.gov.uk/signin'),
+  'isTflHostUrl: plain http is NOT trusted');
+ok(!isTflHostUrl('https://evil.com?x.tfl.gov.uk/') && !isTflHostUrl('https://evil.com#.tfl.gov.uk/')
+  && !isTflHostUrl('https://x.tfl.gov.uk:@evil.com/') && !isTflHostUrl('https://tfl.gov.uk@evil.com/')
+  && !isTflHostUrl('https://evil-tfl.gov.uk/') && !isTflHostUrl('https://evil.com/?u=https://tfl.gov.uk/'),
+  'isTflHostUrl: query/fragment/userinfo/hyphen look-alikes are NOT trusted');
 ok(!isTflHostUrl('https://tfl.gov.uk.evil.com/Submit'),
   'isTflHostUrl: a look-alike host (tfl.gov.uk.evil.com) is NOT trusted');
 ok(!isTflHostUrl('https://nottfl.gov.uk/x') && !isTflHostUrl('') && !isTflHostUrl(null),

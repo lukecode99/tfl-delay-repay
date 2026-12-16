@@ -15,6 +15,7 @@ function j(date: string, tapIn: string, tapOut: string, origin: string, dest: st
     incomplete: false,
     rawAction: 'Journey',
     importedAt: new Date().toISOString(),
+    cardDisplayId: null,
   };
 }
 

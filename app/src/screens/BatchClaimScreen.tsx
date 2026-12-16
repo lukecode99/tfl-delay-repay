@@ -22,6 +22,7 @@ import { buildClaimConfirmScanScript } from '../claims/claim-confirm-scan';
 import { getClaim, markClaimed, unmarkClaimed } from '../claims/db';
 import type { Assessment } from '../eligibility/engine';
 import { appendAudit, AUDIT_LOG_KEY } from '../journeys/audit-log';
+import { isTflHostUrl, redactUrlsInText } from '../journeys/claim-capture';
 import { CSV_LOG_KEY } from '../journeys/autofetch';
 import { getMeta, setMeta, type StoredJourney } from '../journeys/db';
 import { primaryCardDisplayId } from '../journeys/direct-csv';
@@ -46,9 +47,9 @@ const ERROR_PAGE_CAPTURE_SCRIPT = `(function(){
 })(); true;`;
 
 /** Only TfL's own pages may drive the queue (review §1.4). */
-function fromTfl(url: unknown): boolean {
-  try { return /(^|\.)tfl\.gov\.uk$/i.test(new URL(String(url)).hostname); } catch { return false; }
-}
+// Hermes' URL polyfill doesn't reliably implement .hostname, so use the shared
+// pure host check (HTTPS, exact tfl.gov.uk host, no userinfo) instead of new URL().
+const fromTfl = (url: unknown): boolean => isTflHostUrl(url);
 
 const shortDate = (iso: string) => {
   const [y, m, d] = iso.split('-').map(Number);
@@ -66,7 +67,7 @@ export default function BatchClaimScreen({ candidates, journeyById, assessments,
   const webRef = useRef<WebView>(null);
 
   const recordAudit = (tag: string, detail?: string) => {
-    try { setMeta(AUDIT_LOG_KEY, appendAudit(getMeta(AUDIT_LOG_KEY), { at: new Date().toISOString(), tag, detail })); } catch { /* log only */ }
+    try { setMeta(AUDIT_LOG_KEY, appendAudit(getMeta(AUDIT_LOG_KEY), { at: new Date().toISOString(), tag, detail: detail == null ? detail : redactUrlsInText(detail) })); } catch { /* log only */ }
   };
 
   // The learned / statement-mined card id makes card-select skip the last-4

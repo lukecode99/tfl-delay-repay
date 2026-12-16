@@ -22,7 +22,7 @@ import type { StoredJourney } from '../journeys/db';
 import { getMeta, setMeta } from '../journeys/db';
 import { appendAudit, AUDIT_LOG_KEY } from '../journeys/audit-log';
 import { appBuildStamp } from '../journeys/app-build';
-import { buildNetCaptureScript, describeCapture, isTflHostUrl } from '../journeys/claim-capture';
+import { buildNetCaptureScript, describeCapture, isTflHostUrl, redactUrlsInText } from '../journeys/claim-capture';
 import { DIAGNOSTICS_ENABLED } from '../diagnostics';
 import { colors, spacing } from '../theme';
 
@@ -111,7 +111,7 @@ export default function ClaimWebScreen({ journey, assessment, onDone }: Props) {
   // be able to break the user's claim.
   const recordAudit = (tag: string, detail?: string) => {
     try {
-      setMeta(AUDIT_LOG_KEY, appendAudit(getMeta(AUDIT_LOG_KEY), { at: new Date().toISOString(), tag, detail }));
+      setMeta(AUDIT_LOG_KEY, appendAudit(getMeta(AUDIT_LOG_KEY), { at: new Date().toISOString(), tag, detail: detail == null ? detail : redactUrlsInText(detail) }));
     } catch { /* capture only */ }
   };
 
@@ -163,8 +163,8 @@ export default function ClaimWebScreen({ journey, assessment, onDone }: Props) {
       // TfL-43: only trust messages posted from a TfL origin. The WebView can
       // navigate to third-party pages (OAuth, captcha vendors); a non-TfL page
       // must not be able to drive card-learning / confirmation handling here.
-      const srcUrl = String(event?.nativeEvent?.url ?? '');
-      if (srcUrl && !isTflHostUrl(srcUrl)) return;
+      // Fail closed: a message with no sender URL is not trusted either.
+      if (!isTflHostUrl(String(event?.nativeEvent?.url ?? ''))) return;
       const msg = JSON.parse(event.nativeEvent.data);
       // TfL-20: instrumented page traffic → straight to the audit log.
       if (msg.type === 'net-capture') {

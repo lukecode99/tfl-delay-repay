@@ -34,14 +34,29 @@ export function isCaptureWorthy(url: string): boolean {
   const u = String(url ?? '');
   if (u === '') return false;
   if (/\/Download\w*Csv/i.test(u)) return false;
-  if (/^https?:\/\//i.test(u)) return /^https?:\/\/[^/]*\btfl\.gov\.uk(?:[:/]|$)/i.test(u);
+  if (/^https?:\/\//i.test(u)) return isTflHost(hostOfUrl(u));
   return !/^(?:javascript|data|blob|about):/i.test(u); // relative → same-origin
+}
+
+/** Lower-case hostname of an absolute http(s) URL, or '' when there is none or
+ * the authority carries userinfo (`user@host`, a classic look-alike trick).
+ * The port is dropped. Mirrored inline in the injected script. Pure. */
+export function hostOfUrl(url: unknown): string {
+  const m = /^https?:\/\/([^/?#]*)/i.exec(String(url ?? ''));
+  if (!m || m[1].indexOf('@') >= 0) return '';
+  return m[1].replace(/:\d+$/, '').toLowerCase();
+}
+
+/** tfl.gov.uk itself or any subdomain of it — an exact host test, never a
+ * substring match. Pure. */
+export function isTflHost(host: string): boolean {
+  return host === 'tfl.gov.uk' || /\.tfl\.gov\.uk$/.test(host);
 }
 
 /** Keys whose VALUE must never appear in a log — credentials, anti-forgery
  * tokens, one-time codes. Shared by the native render path and mirrored inline
  * in the injected ES5 script (which must stay self-contained). */
-const SECRET_KEY = /pass|pwd|secret|token|mfa|verificationcode|otp|\bcode\b|csrf/i;
+const SECRET_KEY = /pass|pwd|secret|token|mfa|verificationcode|otp|\bcode\b|csrf|assertion|saml|^(?:state|nonce|sid|session_state)$/i;
 
 /** True when a query-string / form key names something sensitive. Pure. */
 export function isSecretKey(name: unknown): boolean {
@@ -51,29 +66,37 @@ export function isSecretKey(name: unknown): boolean {
 /** Redact credential-ish query parameters from a URL so a captured or shared
  * log line can never leak a token in the query string (e.g. a TfL
  * __RequestVerificationToken or an OAuth ?code=). Path and benign params are
- * left intact; the fragment is preserved untouched. Pure — no runtime imports. */
+ * left intact; key=value pairs in the fragment get the same filter. Pure — no runtime imports. */
 export function redactUrl(url: unknown): string {
   const u = String(url ?? '');
-  const q = u.indexOf('?');
-  if (q < 0) return u;
-  const base = u.slice(0, q);
-  const rest = u.slice(q + 1);
-  const h = rest.indexOf('#');
-  const query = h < 0 ? rest : rest.slice(0, h);
-  const frag = h < 0 ? '' : rest.slice(h);
-  const redacted = query.replace(/([^&=]+)=([^&]*)/g, (_m, k: string, v: string) => {
+  const redactPairs = (part: string) => part.replace(/([^&=?#]+)=([^&]*)/g, (_m, k: string, v: string) => {
     let key = k;
     try { key = decodeURIComponent(k); } catch { /* keep raw */ }
     return SECRET_KEY.test(key) ? `${k}=[redacted]` : `${k}=${v}`;
   });
-  return `${base}?${redacted}${frag}`;
+  const h = u.indexOf('#');
+  const beforeFrag = h < 0 ? u : u.slice(0, h);
+  // OAuth implicit / hybrid responses put id_token, access_token and code in
+  // the FRAGMENT, so key=value pairs there are filtered too.
+  const frag = h < 0 ? '' : '#' + redactPairs(u.slice(h + 1));
+  const q = beforeFrag.indexOf('?');
+  if (q < 0) return beforeFrag + frag;
+  return `${beforeFrag.slice(0, q)}?${redactPairs(beforeFrag.slice(q + 1))}${frag}`;
+}
+
+/** Redact every http(s) URL embedded in free text (an audit-log detail line),
+ * so the log has one choke point no matter which call site wrote the URL. Pure. */
+export function redactUrlsInText(text: unknown): string {
+  return String(text ?? '').replace(/https?:\/\/[^\s"'<>]+/gi, m => redactUrl(m));
 }
 
 /** Absolute URL on a TfL host (any subdomain). Used to gate which WebView
  * messages the app will trust. Pure. */
 export function isTflHostUrl(url: unknown): boolean {
+  // HTTPS only, and the host parsed out properly: the earlier substring regex
+  // accepted https://evil.com?x.tfl.gov.uk/ and https://x.tfl.gov.uk:@evil.com/.
   const u = String(url ?? '');
-  return /^https?:\/\/[^/]*\btfl\.gov\.uk(?:[:/]|$)/i.test(u);
+  return /^https:\/\//i.test(u) && isTflHost(hostOfUrl(u));
 }
 
 /** True for a TfL identity / sign-in origin, where the traffic capture must
@@ -146,11 +169,17 @@ export function buildNetCaptureScript(): string {
       u = String(u == null ? '' : u);
       if (u === '') { return false; }
       if (/\\/Download\\w*Csv/i.test(u)) { return false; }
-      if (/^https?:\\/\\//i.test(u)) { return /^https?:\\/\\/[^/]*\\btfl\\.gov\\.uk(?:[:/]|$)/i.test(u); }
+      if (/^https?:\\/\\//i.test(u)) {
+        // Mirror of hostOfUrl() + isTflHost(): parse the host, never substring-match.
+        var hm = /^https?:\\/\\/([^\\/?#]*)/i.exec(u);
+        if (!hm || hm[1].indexOf('@') >= 0) { return false; }
+        var hh = hm[1].replace(/:\\d+$/, '').toLowerCase();
+        return hh === 'tfl.gov.uk' || /\\.tfl\\.gov\\.uk$/.test(hh);
+      }
       return !/^(?:javascript|data|blob|about):/i.test(u);
     };
     var secret = function (name, type) {
-      return /pass|pwd|secret|token|mfa|verificationcode|otp|\\bcode\\b|csrf/i.test(String(name || ''))
+      return /pass|pwd|secret|token|mfa|verificationcode|otp|\\bcode\\b|csrf|assertion|saml|^(?:state|nonce|sid|session_state)$/i.test(String(name || ''))
         || /pass/i.test(String(type || ''));
     };
     var report = function (msg) {
@@ -163,18 +192,18 @@ export function buildNetCaptureScript(): string {
     // body path below is the single choke-point for bodies.
     var redactUrl = function (u) {
       u = String(u == null ? '' : u);
-      var q = u.indexOf('?');
-      if (q < 0) { return u; }
-      var base = u.slice(0, q);
-      var rest = u.slice(q + 1);
-      var h = rest.indexOf('#');
-      var query = h < 0 ? rest : rest.slice(0, h);
-      var frag = h < 0 ? '' : rest.slice(h);
-      query = query.replace(/([^&=]+)=([^&]*)/g, function (_, k, v) {
-        var key; try { key = decodeURIComponent(k); } catch (e) { key = k; }
-        return secret(key) ? k + '=[redacted]' : k + '=' + v;
-      });
-      return base + '?' + query + frag;
+      var pairs = function (part) {
+        return part.replace(/([^&=?#]+)=([^&]*)/g, function (_, k, v) {
+          var key; try { key = decodeURIComponent(k); } catch (e) { key = k; }
+          return secret(key) ? k + '=[redacted]' : k + '=' + v;
+        });
+      };
+      var h = u.indexOf('#');
+      var before = h < 0 ? u : u.slice(0, h);
+      var frag = h < 0 ? '' : '#' + pairs(u.slice(h + 1));
+      var q = before.indexOf('?');
+      if (q < 0) { return before + frag; }
+      return before.slice(0, q) + '?' + pairs(before.slice(q + 1)) + frag;
     };
     var post = function (kind, method, url, body, status) {
       var msg = { type: 'net-capture', kind: kind, method: String(method || 'GET').toUpperCase(), url: redactUrl(url) };

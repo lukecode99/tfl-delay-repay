@@ -34,7 +34,7 @@ import {
   rowsToCsv,
 } from './autofetch';
 import { appendAudit, AUDIT_LOG_KEY } from './audit-log';
-import { buildNetCaptureScript, describeCapture, isTflHostUrl } from './claim-capture';
+import { buildNetCaptureScript, describeCapture, isTflHostUrl, redactUrlsInText } from './claim-capture';
 import { DIAGNOSTICS_ENABLED } from '../diagnostics';
 import {
   BILLING_DEEP_PULL_META_KEY,
@@ -371,7 +371,7 @@ export default function RefreshSheet({ onClose }: Props) {
   // never be able to break a refresh.
   const recordAudit = (tag: string, detail?: string) => {
     try {
-      setMeta(AUDIT_LOG_KEY, appendAudit(getMeta(AUDIT_LOG_KEY), { at: new Date().toISOString(), tag, detail }));
+      setMeta(AUDIT_LOG_KEY, appendAudit(getMeta(AUDIT_LOG_KEY), { at: new Date().toISOString(), tag, detail: detail == null ? detail : redactUrlsInText(detail) }));
     } catch { /* capture only */ }
   };
 
@@ -704,8 +704,8 @@ export default function RefreshSheet({ onClose }: Props) {
       // TfL-43: only trust messages from a TfL origin. The WebView posts the
       // source frame's URL on each message; a non-TfL frame (an ad iframe, an
       // injected third-party script) must never reach the parse/import path.
-      const srcUrl = String(event?.nativeEvent?.url ?? '');
-      if (srcUrl && !isTflHostUrl(srcUrl)) return;
+      // Fail closed: a message with no sender URL is not trusted either.
+      if (!isTflHostUrl(String(event?.nativeEvent?.url ?? ''))) return;
       const msg = JSON.parse(event.nativeEvent.data);
       // TfL-20: the capture WebView instruments the page's own traffic —
       // fetch/XHR/form posts land here and go straight to the audit log, so
@@ -746,8 +746,8 @@ export default function RefreshSheet({ onClose }: Props) {
       // TfL-43: same host-allowlist as onCaptureMessage. Sign-in pages live on
       // account.tfl.gov.uk, which IS a TfL host, so the paused-page scan still
       // works there — we only reject frames that are not TfL at all.
-      const srcUrl = String(event?.nativeEvent?.url ?? '');
-      if (srcUrl && !isTflHostUrl(srcUrl)) return;
+      // Fail closed: a message with no sender URL is not trusted either.
+      if (!isTflHostUrl(String(event?.nativeEvent?.url ?? ''))) return;
       const msg = JSON.parse(event.nativeEvent.data);
       if (msg.type === 'paused-page-scan') {
         // TfL-SIGNIN-DIRECT (criterion 6): log which classifier fired, what
@@ -764,13 +764,18 @@ export default function RefreshSheet({ onClose }: Props) {
         // circuited the steer and stranded the user on the intro page (Luke,
         // 10-Oct). Quota copy is now the last resort — only shown when there is
         // no sign-in route to take.
+        // Only follow a sign-in link that points at TfL. links[i].href is the
+        // resolved absolute URL, so relative TfL anchors pass; anything off-site
+        // is dropped and the known-good fallback below takes over.
+        const signinHref = msg.signinHref && isTflHostUrl(String(msg.signinHref)) ? String(msg.signinHref) : null;
+        if (msg.signinHref && !signinHref) recordAudit('signin-href-rejected', String(msg.signinHref).slice(0, 80));
         if (msg.hasPassword) {
           setPausedCopy('Enter your TfL login details, then tap Continue.');
-        } else if (msg.signinHref) {
+        } else if (signinHref) {
           // Sign In anchor found on the signed-out page — follow TfL's own
           // routing rather than guessing a URL. The reducer enforces the
           // single-steer bounce guard (signinSteered).
-          dispatch({ type: 'signin-nav', url: String(msg.signinHref) });
+          dispatch({ type: 'signin-nav', url: signinHref });
         } else if (stateRef.current.phase === 'signed-out') {
           // TfL-SIGNIN-DIRECT: both DOM scans (text + href) came back empty —
           // gate pages like /UnregisteredCustomer/Captcha carry no discoverable
