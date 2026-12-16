@@ -20,6 +20,7 @@ import { claimDeadline } from './src/eligibility/deadline';
 import { useAssessments } from './src/eligibility/use-assessments';
 import { LAST_AUTOFETCH_KEY, shouldAutoFetch } from './src/journeys/autofetch';
 import RefreshSheet, { RefreshResult } from './src/journeys/RefreshSheet';
+import KeepAlive from './src/session/KeepAlive';
 import { getMeta, listAllJourneys, listJourneys, setMeta, StoredJourney, totalReceivedRefunds } from './src/journeys/db';
 import { ImportOutcome, importFromUrl, importViaPicker } from './src/journeys/import';
 import ClaimDetailScreen from './src/screens/ClaimDetailScreen';
@@ -281,6 +282,10 @@ export default function App() {
     <SafeAreaProvider>
       <SafeAreaView style={styles.container}>
         <StatusBar style="light" />
+
+        {/* TfL-45: keeps the TfL session from idling out while the app is open.
+            Paused whenever a screen that uses TfL itself is open. */}
+        <KeepAlive tflScreenOpen={autoFetching || batchOpen || filing || overchargeFiling} />
 
         {/* TfL screens — claim detail/web render above BOTH home and journeys,
             so home's Claim button opens the same flow as a journeys-row tap. */}
