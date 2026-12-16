@@ -24,6 +24,9 @@ import { getMeta, listAllJourneys, listJourneys, setMeta, StoredJourney, totalRe
 import { ImportOutcome, importFromUrl, importViaPicker } from './src/journeys/import';
 import ClaimDetailScreen from './src/screens/ClaimDetailScreen';
 import ClaimWebScreen from './src/screens/ClaimWebScreen';
+import BatchClaimScreen from './src/screens/BatchClaimScreen';
+import { batchCandidates } from './src/claims/batch-queue';
+import { lastFourOf } from './src/claims/card-select';
 import OverchargeWebScreen from './src/screens/OverchargeWebScreen';
 import HomeScreen from './src/screens/HomeScreen';
 import JourneysScreen from './src/screens/JourneysScreen';
@@ -191,6 +194,27 @@ export default function App() {
   const [autoFetching, setAutoFetching] = useState(false);
   const [refreshNote, setRefreshNote] = useState<string | null>(null);
   const [overchargeFiling, setOverchargeFiling] = useState(false);
+  // TfL-44: batch claiming. The queue is snapshotted when the batch opens so a
+  // claim recorded mid-batch doesn't reshuffle the list under the user.
+  const [batchOpen, setBatchOpen] = useState(false);
+  const batchItems = React.useMemo(() => {
+    const today = new Date().toISOString().slice(0, 10);
+    return batchCandidates(
+      journeys.map(j => ({
+        id: j.id,
+        date: j.date,
+        origin: j.origin,
+        destination: j.destination ?? null,
+        card: j.card ?? null,
+        eligible: assessments.get(j.id)?.status === 'eligible',
+        claimed: claims.has(j.id),
+        value: assessments.get(j.id)?.refundValue ?? null,
+      })),
+      date => claimDeadline(date, today).daysLeft,
+      lastFourOf,
+    );
+  }, [journeys, assessments, claims]);
+  const journeyById = React.useMemo(() => new Map(journeys.map(j => [j.id, j])), [journeys]);
 
   const startAutoFetch = useCallback((manual: boolean) => {
     setAutoFetching(current => {
@@ -251,7 +275,7 @@ export default function App() {
   useEffect(() => { if (mode === 'rail') refreshRail(); }, [mode, refreshRail]);
 
   // Tab bar — shown when not deep in a sub-screen
-  const showTabs = !selected && !filing && !railAdding && !railSelected;
+  const showTabs = !selected && !filing && !batchOpen && !railAdding && !railSelected;
 
   return (
     <SafeAreaProvider>
@@ -261,7 +285,14 @@ export default function App() {
         {/* TfL screens — claim detail/web render above BOTH home and journeys,
             so home's Claim button opens the same flow as a journeys-row tap. */}
         {(mode === 'home' || mode === 'journeys') && (
-          selected && overchargeFiling ? (
+          batchOpen ? (
+            <BatchClaimScreen
+              candidates={batchItems}
+              journeyById={journeyById}
+              assessments={assessments}
+              onDone={() => { setBatchOpen(false); refresh(); }}
+            />
+          ) : selected && overchargeFiling ? (
             <OverchargeWebScreen
               journey={selected}
               overcharge={overchargeById.get(selected.id)}
@@ -299,6 +330,8 @@ export default function App() {
               snapshot={snapshot}
               yourLineIds={yourLineIds}
               onOpenStatusBoard={() => setMode('status')}
+              batchCount={batchItems.length}
+              onClaimAll={() => setBatchOpen(true)}
             />
           ) : (
             <JourneysScreen

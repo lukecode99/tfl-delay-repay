@@ -40,6 +40,9 @@ interface Props {
   yourLineIds?: string[];
   /** Optional: callback when user taps the status strip. */
   onOpenStatusBoard?: () => void;
+  /** TfL-44: how many delay claims a batch could file now, and how to start one. */
+  batchCount?: number;
+  onClaimAll?: () => void;
 }
 
 const todayISO = () => new Date().toISOString().slice(0, 10);
@@ -47,7 +50,7 @@ const todayISO = () => new Date().toISOString().slice(0, 10);
 export default function HomeScreen({
   journeys, assessments, overchargeById, claims, lastImport, receivedTotal, refreshing, refreshNote,
   onRefreshPress, onImportPress, onSelect, onOpenJourneys,
-  snapshot, yourLineIds, onOpenStatusBoard,
+  snapshot, yourLineIds, onOpenStatusBoard, batchCount = 0, onClaimAll,
 }: Props) {
   const today = React.useMemo(todayISO, []);
   const totals = claimTotals([...claims.values()]);
@@ -169,9 +172,17 @@ export default function HomeScreen({
         </Text>
       )}
 
-      <Text style={styles.sectionLabel}>
-        NEEDS ATTENTION · {attention.length}
-      </Text>
+      <View style={styles.sectionRow}>
+        <Text style={styles.sectionLabel}>
+          NEEDS ATTENTION · {attention.length}
+        </Text>
+        {/* TfL-44: offer a batch once there are 2+ delay claims to file. */}
+        {onClaimAll && batchCount >= 2 && (
+          <Pressable style={styles.claimAllButton} onPress={onClaimAll} hitSlop={6} accessibilityRole="button">
+            <Text style={styles.claimAllText}>Claim all due ({batchCount})</Text>
+          </Pressable>
+        )}
+      </View>
       <FlatList
         data={attention}
         keyExtractor={j => String(j.id)}
@@ -277,6 +288,9 @@ const styles = StyleSheet.create({
   },
   linkText: { color: colors.accentBright, fontSize: 14, fontWeight: '600' },
   note: { color: colors.text, fontSize: 13, marginTop: spacing.s },
+  sectionRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  claimAllButton: { backgroundColor: colors.accentBright, borderRadius: 16, paddingHorizontal: 12, minHeight: 32, justifyContent: 'center' },
+  claimAllText: { color: '#FFFFFF', fontSize: 13, fontWeight: '600' },
   sectionLabel: {
     color: colors.textDim,
     fontSize: 12.5,
