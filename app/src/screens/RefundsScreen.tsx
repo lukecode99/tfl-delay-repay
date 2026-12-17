@@ -53,7 +53,7 @@ export default function RefundsScreen() {
 
   return (
     <View style={styles.container}>
-      <Text style={styles.title}>Refunds</Text>
+      <Text style={styles.title}>Money</Text>
       <Text style={styles.subtitle}>Money TfL has paid back to your card. Where the amount matches one journey's fare we show it; flat service-charter goodwill credits carry no journey in TfL's data, so they stay unlabelled.</Text>
 
       <View style={styles.totalCard}>

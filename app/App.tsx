@@ -43,6 +43,7 @@ import AboutScreen from './src/screens/AboutScreen';
 import AuditLogScreen from './src/screens/AuditLogScreen';
 import RefundsScreen from './src/screens/RefundsScreen';
 import StatsScreen from './src/screens/StatsScreen';
+import MoreScreen, { type MoreItem } from './src/screens/MoreScreen';
 import { colors, spacing } from './src/theme';
 import { FEATURE_RAIL } from './src/config';
 
@@ -55,7 +56,21 @@ import { FEATURE_RAIL } from './src/config';
 // TfL-24: Stats tab — spend charts + poor-service / claimed totals.
 // About tab: TfL-terms FAQ + not-affiliated / data-on-device statements.
 // TfL-PUSH: Notifications tab — delay alert subscriptions.
-type AppMode = 'home' | 'journeys' | 'refunds' | 'rail' | 'stats' | 'log' | 'notifications' | 'about' | 'status';
+// TfL-TABS (Dec 2026): four tabs, Home · Journeys · Money · More. Refunds became
+// Money; Alerts, Stats, Rail, About and Log (as Diagnostics) moved under More.
+// The screens themselves are unchanged — only where they are reached from.
+type AppMode = 'home' | 'journeys' | 'money' | 'more' | MoreItem;
+type Tab = 'home' | 'journeys' | 'money' | 'more';
+
+/** Which bottom tab is lit for a mode. The status board is reached from both
+ *  Home (the your-lines strip) and More, so it lights the tab it came from. */
+function tabFor(mode: AppMode, statusFrom: Tab): Tab {
+  switch (mode) {
+    case 'home': case 'journeys': case 'money': case 'more': return mode;
+    case 'status': return statusFrom;
+    default: return 'more';
+  }
+}
 
 // First-launch guide (16-Jul): shows once, then never again. Bump the key to
 // re-show after a flow change big enough that existing users need the tour.
@@ -64,6 +79,12 @@ const LEGACY_ALERT_TASK_ID = 'tfl-delay-check';
 
 export default function App() {
   const [mode, setMode] = useState<AppMode>('home');
+  // Where the status board returns to when closed (Home strip or More list).
+  const [statusFrom, setStatusFrom] = useState<Tab>('home');
+  const openStatusBoard = useCallback((from: Tab) => {
+    setStatusFrom(from);
+    setMode('status');
+  }, []);
   const [showWelcome, setShowWelcome] = useState(() => getMeta(WELCOME_SEEN_KEY) == null);
   const [journeysFilter, setJourneysFilter] = useState<JourneyFilter>('eligible');
   const openJourneys = useCallback((f: JourneyFilter) => {
@@ -117,6 +138,7 @@ export default function App() {
     (response: Notifications.NotificationResponse) => {
       // Delay alerts and departure reminders open the live status board.
       if (response.notification.request.content.data?.kind === 'disruption') {
+        setStatusFrom('home');
         setMode('status');
         return;
       }
@@ -344,7 +366,7 @@ export default function App() {
               onOpenJourneys={openJourneys}
               snapshot={snapshot}
               yourLineIds={yourLineIds}
-              onOpenStatusBoard={() => setMode('status')}
+              onOpenStatusBoard={() => openStatusBoard('home')}
               batchCount={batchItems.length}
               onClaimAll={() => setBatchOpen(true)}
             />
@@ -367,14 +389,40 @@ export default function App() {
         )}
         {(mode === 'home' || mode === 'journeys') && autoFetching && <RefreshSheet onClose={onRefreshClose} />}
 
-        {/* Refunds (TfL-39) — refunds TfL actually paid back, read from the
-            refunds table so a credit surfaces even when it matches no journey. */}
-        {mode === 'refunds' && <RefundsScreen />}
+        {/* Money tab (was Refunds, TfL-39) — refunds TfL actually paid back,
+            read from the refunds table so a credit surfaces even when it
+            matches no journey, plus claims still waiting on TfL. */}
+        {mode === 'money' && <RefundsScreen />}
+
+        {/* More tab (TfL-TABS): list of the occasional screens below. */}
+        {mode === 'more' && (
+          <MoreScreen
+            showRail={FEATURE_RAIL}
+            onOpen={item => {
+              if (item === 'status') { openStatusBoard('more'); return; }
+              setMode(item);
+            }}
+          />
+        )}
+
+        {/* Screens under More that have no back control of their own. */}
+        {(mode === 'stats' || mode === 'log' || mode === 'about' ||
+          (mode === 'rail' && !railAdding && !railSelected)) && (
+          <Pressable
+            onPress={() => setMode('more')}
+            style={styles.backRow}
+            accessibilityRole="button"
+            accessibilityLabel="Back to More"
+            testID="back-to-more"
+          >
+            <Text style={styles.backText}>‹ More</Text>
+          </Pressable>
+        )}
 
         {/* Stats (TfL-24) */}
         {mode === 'stats' && <StatsScreen journeys={journeys} assessments={assessments} claims={claims} />}
 
-        {/* Audit log (TfL-18) */}
+        {/* Audit log (TfL-18), listed under More as Diagnostics */}
         {mode === 'log' && <AuditLogScreen />}
 
         {/* About & FAQ */}
@@ -388,18 +436,19 @@ export default function App() {
             onBack={() => {
               // Reload your-line ids in case the user added/removed profiles
               loadProfiles().then(profiles => setYourLineIds(enabledLineIds(profiles)));
-              setMode('home');
+              setMode('more');
             }}
           />
         )}
 
-        {/* TfL-STATUS-BOARD: full line status board (no tab, opened from Home strip) */}
+        {/* TfL-STATUS-BOARD: full line status board (opened from the Home strip,
+            More, or a delay-alert notification; closes back to where it came from) */}
         {mode === 'status' && (
           <StatusBoardScreen
             journeys={journeys}
             onClose={() => {
               setSnapshot(getLiveSnapshot()); // pick up any force-refresh from the board
-              setMode('home');
+              setMode(statusFrom);
             }}
           />
         )}
@@ -427,30 +476,27 @@ export default function App() {
           )
         )}
 
-        {/* Mode toggle tab bar. numberOfLines + adjustsFontSizeToFit keep every
-            label on one line — "Journeys" was wrapping onto two rows. */}
+        {/* Bottom tab bar (TfL-TABS): four tabs. numberOfLines +
+            adjustsFontSizeToFit keep every label on one line. Tapping the lit
+            tab again goes back to its top screen (e.g. More's list). */}
         {showTabs && (
           <View style={styles.tabBar}>
             {([
               ['home', 'Home'],
               ['journeys', 'Journeys'],
-              ['refunds', 'Refunds'],
-              ...(FEATURE_RAIL ? [['rail', 'Rail']] : []),
-              ['stats', 'Stats'],
-              ['log', 'Log'],
-              ['notifications', 'Alerts'],
-              ['about', 'About'],
-            ] as [AppMode, string][]).map(([m, label]) => (
+              ['money', 'Money'],
+              ['more', 'More'],
+            ] as [Tab, string][]).map(([m, label]) => (
               <Pressable
                 key={m}
-                style={[styles.tab, mode === m && styles.tabActive]}
-                onPress={() => { setMode(m); if (m === 'rail') refreshRail(); }}
+                style={[styles.tab, tabFor(mode, statusFrom) === m && styles.tabActive]}
+                onPress={() => setMode(m)}
                 accessibilityRole="button"
                 accessibilityLabel={`tab-${label}`}
                 testID={`tab-${label}`}
               >
                 <Text
-                  style={[styles.tabText, mode === m && styles.tabTextActive]}
+                  style={[styles.tabText, tabFor(mode, statusFrom) === m && styles.tabTextActive]}
                   numberOfLines={1}
                   adjustsFontSizeToFit
                   minimumFontScale={0.8}
@@ -491,6 +537,8 @@ const styles = StyleSheet.create({
     borderRadius: 8,
   },
   tabActive: { backgroundColor: colors.card },
+  backRow: { alignSelf: 'flex-start', paddingVertical: spacing.s, paddingRight: spacing.m, minHeight: 44, justifyContent: 'center' },
+  backText: { color: colors.accentBright, fontSize: 16, fontWeight: '600' },
   tabText: { color: colors.textDim, fontSize: 13, fontWeight: '600' },
   tabTextActive: { color: colors.accentBright, fontWeight: '800' },
   welcomeOverlay: { backgroundColor: colors.bg, padding: spacing.l },

@@ -1119,7 +1119,7 @@ export default function RefreshSheet({ onClose }: Props) {
               <Text style={styles.captureText}>
                 {captureStatus ?? 'Manual mode — browse the TfL site yourself. '
                   + 'Tap a statement download and the app fetches and imports '
-                  + 'it; everything is recorded in the Log tab.'}
+                  + 'it; everything is recorded in More › Diagnostics.'}
               </Text>
             </View>
             <WebView
