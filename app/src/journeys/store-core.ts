@@ -218,6 +218,11 @@ export interface StoredRefundApplication {
   destination: string;
   status: string;
   card: string | null;
+  /** ISO time the app FIRST saw this application on TfL's refund-history page.
+   * The page shows no submission date, so this is our best upper bound on
+   * when it was filed (it was filed on or before this). Never overwritten by
+   * later refreshes, unlike imported_at. Null only if the column is missing. */
+  firstSeenAt: string | null;
 }
 
 export function ensureRefundApplicationSchema(d: DbLike): void {
@@ -235,6 +240,22 @@ export function ensureRefundApplicationSchema(d: DbLike): void {
     CREATE UNIQUE INDEX IF NOT EXISTS idx_refund_apps_dedupe
       ON refund_applications (date, IFNULL(card, ''), origin, destination);
   `);
+  migrateRefundAppFirstSeenColumn(d);
+}
+
+/**
+ * Stale-refund flags: add `first_seen_at` to refund_applications created
+ * before it existed. Idempotent (PRAGMA-guarded). Legacy rows are backfilled
+ * from imported_at — that is the LAST refresh, so it understates how long the
+ * claim has been waiting; the staleness rule also counts from the journey
+ * date, so legacy rows are still flagged once they are clearly overdue.
+ */
+export function migrateRefundAppFirstSeenColumn(d: DbLike): { added: boolean } {
+  const cols = d.getAllSync<{ name: string }>('PRAGMA table_info(refund_applications)');
+  if (cols.some(c => c.name === 'first_seen_at')) return { added: false };
+  d.execSync('ALTER TABLE refund_applications ADD COLUMN first_seen_at TEXT');
+  d.execSync('UPDATE refund_applications SET first_seen_at = imported_at WHERE first_seen_at IS NULL');
+  return { added: true };
 }
 
 export function insertRefundApplicationsCore(
@@ -249,11 +270,12 @@ export function insertRefundApplicationsCore(
       // Re-applied status is the live truth — refresh an existing row's status
       // in place (submitted → approved → paid) while the dedupe key holds.
       const res = d.runSync(
-        `INSERT INTO refund_applications (date, origin, destination, status, raw_status, card, imported_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?)
+        // first_seen_at is set on insert only: the conflict branch leaves it alone.
+        `INSERT INTO refund_applications (date, origin, destination, status, raw_status, card, imported_at, first_seen_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(date, IFNULL(card, ''), origin, destination)
          DO UPDATE SET status = excluded.status, raw_status = excluded.raw_status, imported_at = excluded.imported_at`,
-        a.date, a.origin, a.destination, a.status, a.rawStatus, a.card ?? null, now,
+        a.date, a.origin, a.destination, a.status, a.rawStatus, a.card ?? null, now, now,
       );
       if (res.changes > 0) summary.inserted++;
       else summary.duplicates++;
@@ -264,7 +286,7 @@ export function insertRefundApplicationsCore(
 
 export function listRefundApplicationsCore(d: DbLike): StoredRefundApplication[] {
   return d.getAllSync<StoredRefundApplication>(
-    'SELECT id, date, origin, destination, status, card FROM refund_applications ORDER BY date',
+    'SELECT id, date, origin, destination, status, card, first_seen_at AS firstSeenAt FROM refund_applications ORDER BY date',
   ) ?? [];
 }
 
