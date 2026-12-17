@@ -1,12 +1,14 @@
-// PUSH-SLOTS: subscription profile management screen.
-// Each profile = one TfL line + usual departure window (day-of-week + 30-min
-// slots) + origin/destination for display. Users add profiles manually or
-// accept suggestions from their journey history; the app fires a foreground
-// disruption check and a background task schedules accurate daily departure-
-// time reminders.
-//
-// ALERT-ENTRY: origin/destination collected via searchable station picker (not
-// free-text Alert.prompt). Time collected via 30-min bucket scroller.
+// PUSH-SLOTS: delay alert setup.
+// Two ways in:
+//   • Suggested: the top 3–4 commutes from the user's own journey history
+//     (disruptions/suggest.ts), each a ready-made alert for its usual days,
+//     time and lines. One tap adds it; "Not now" hides it for good.
+//   • Custom: origin → destination → lines (pre-ticked from the stations) →
+//     usual departure time. Days, alert level (any / major disruption) and the
+//     optional daily reminder are edited on the card.
+// Alerts fire from the shared check (disruptions/check.ts) when the app opens
+// and when iOS gives the app a background-fetch slot.
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   FlatList,
@@ -23,11 +25,14 @@ import * as Notifications from 'expo-notifications';
 import {
   ALL_LINES,
   DOW_LABELS,
+  daysLabel,
+  lineDisplayName,
   loadProfiles,
-  removeProfile,
+  profileLines,
   saveProfiles,
-  slotsFromUsualTime,
   slotRangeLabel,
+  slotsFromUsualTime,
+  type AlertLevel,
   type PushSlotProfile,
 } from '../disruptions/push-slots';
 import {
@@ -35,6 +40,8 @@ import {
   scheduleNext24h,
   unregisterPushSlotsTask,
 } from '../disruptions/background-task';
+import { runAlertCheck } from '../disruptions/check';
+import { suggestAlerts, suggestionToProfile, type AlertSuggestion } from '../disruptions/suggest';
 import type { AssessmentMap } from '../eligibility/use-assessments';
 import type { StoredJourney } from '../journeys/db';
 import { colors, lineColors, spacing } from '../theme';
@@ -48,6 +55,8 @@ interface StationEntry {
 }
 
 const STATION_LIST = (stationsData.stations as StationEntry[]);
+const KNOWN_LINE_IDS = new Set(ALL_LINES.map(l => l.id));
+const DISMISSED_KEY = 'alert-suggestions-dismissed-v1';
 
 // 48 half-hour labels: "00:00", "00:30", ..., "23:30"
 const TIME_SLOTS = Array.from({ length: 48 }, (_, i) => {
@@ -73,6 +82,26 @@ async function ensurePermission(): Promise<boolean> {
   return asked === 'granted';
 }
 
+function lineColor(id: string): string {
+  return lineColors[id] ?? colors.accentBright;
+}
+
+function LineStripe({ lines }: { lines: string[] }) {
+  return (
+    <View style={styles.stripeCol}>
+      {(lines.length ? lines : ['']).map((l, i) => (
+        <View key={`${l}-${i}`} style={[styles.lineIndicator, { backgroundColor: lineColor(l) }]} />
+      ))}
+    </View>
+  );
+}
+
+function linesText(lines: string[]): string {
+  if (!lines.length) return 'No line';
+  const names = lines.map(lineDisplayName);
+  return `${names.join(' / ')} line${names.length > 1 ? 's' : ''}`;
+}
+
 // --- Day chip ---
 
 function DayChip({
@@ -96,49 +125,89 @@ function DayChip({
   );
 }
 
+// --- Suggestion card ---
+
+function SuggestionCard({
+  s,
+  onAdd,
+  onDismiss,
+}: {
+  s: AlertSuggestion;
+  onAdd: () => void;
+  onDismiss: () => void;
+}) {
+  return (
+    <View style={[styles.card, styles.suggestCard]}>
+      <View style={styles.cardHeader}>
+        <LineStripe lines={s.lines} />
+        <View style={{ flex: 1 }}>
+          <Text style={styles.cardTitle}>{s.origin} → {s.destination}</Text>
+          <Text style={styles.cardSub}>
+            {daysLabel(s.days)} · usually {s.usualTime} · alerts {slotRangeLabel(s.slots)}
+          </Text>
+          <Text style={styles.cardSub}>{linesText(s.lines)}</Text>
+          <Text style={styles.cardMeta}>
+            {s.trips} trips in the last 90 days
+            {s.disruptedTrips > 0 ? ` · ${s.disruptedTrips} hit a disruption` : ''}
+          </Text>
+        </View>
+      </View>
+      <View style={styles.suggestActions}>
+        <Pressable onPress={onDismiss} style={styles.ghostBtn}>
+          <Text style={styles.ghostBtnText}>Not now</Text>
+        </Pressable>
+        <Pressable onPress={onAdd} style={styles.primaryBtn}>
+          <Text style={styles.primaryBtnText}>Add alert</Text>
+        </Pressable>
+      </View>
+    </View>
+  );
+}
+
 // --- Profile card ---
 
 function ProfileCard({
   profile,
-  onToggle,
+  onChange,
   onRemove,
-  onDaysChange,
 }: {
   profile: PushSlotProfile;
-  onToggle: () => void;
+  onChange: (next: PushSlotProfile) => void;
   onRemove: () => void;
-  onDaysChange: (days: number[]) => void;
 }) {
-  const lineEntry = ALL_LINES.find(l => l.id === profile.line);
-  const lineColor = lineColors[profile.line] ?? colors.accentBright;
-  const lineText = lineEntry?.name ?? profile.line;
+  const lines = profileLines(profile);
 
-  const toggleDay = useCallback(
-    (dow: number) => {
-      const next = profile.days.includes(dow)
-        ? profile.days.filter(d => d !== dow)
-        : [...profile.days, dow].sort();
-      onDaysChange(next);
-    },
-    [profile.days, onDaysChange],
-  );
+  const toggleDay = (dow: number) => {
+    const days = profile.days.includes(dow)
+      ? profile.days.filter(d => d !== dow)
+      : [...profile.days, dow].sort((a, b) => a - b);
+    onChange({ ...profile, days });
+  };
+
+  const setLevel = (alertOn: AlertLevel) => onChange({ ...profile, alertOn });
+  const level = profile.alertOn ?? 'any';
 
   return (
-    <View style={styles.card}>
+    <View style={[styles.card, !profile.enabled && styles.cardOff]}>
       <View style={styles.cardHeader}>
-        <View style={[styles.lineIndicator, { backgroundColor: lineColor }]} />
+        <LineStripe lines={lines} />
         <View style={{ flex: 1 }}>
-          <Text style={styles.cardTitle}>{lineText} line</Text>
+          <Text style={styles.cardTitle}>{linesText(lines)}</Text>
+          {(profile.origin || profile.destination) ? (
+            <Text style={styles.cardSub}>
+              {profile.origin} → {profile.destination}
+            </Text>
+          ) : null}
           <Text style={styles.cardSub}>
-            {profile.origin} → {profile.destination}
+            {daysLabel(profile.days)} · {slotRangeLabel(profile.slots)}
+            {profile.source === 'suggested' ? ' · from your journeys' : ''}
           </Text>
-          <Text style={styles.cardSub}>{slotRangeLabel(profile.slots)}</Text>
         </View>
         <Switch
           value={profile.enabled}
-          onValueChange={onToggle}
+          onValueChange={enabled => onChange({ ...profile, enabled })}
           trackColor={{ true: colors.accentBright }}
-          disabled={!profile.line}
+          disabled={!lines.length}
         />
       </View>
 
@@ -153,6 +222,32 @@ function ProfileCard({
         ))}
       </View>
 
+      <View style={styles.optionRow}>
+        <Text style={styles.optionLabel}>Alert me for</Text>
+        <View style={styles.segment}>
+          {(['any', 'major'] as AlertLevel[]).map(v => (
+            <Pressable
+              key={v}
+              onPress={() => setLevel(v)}
+              style={[styles.segmentBtn, level === v && styles.segmentBtnActive]}
+            >
+              <Text style={[styles.segmentText, level === v && styles.segmentTextActive]}>
+                {v === 'any' ? 'Any delay' : 'Major only'}
+              </Text>
+            </Pressable>
+          ))}
+        </View>
+      </View>
+
+      <View style={styles.optionRow}>
+        <Text style={styles.optionLabel}>Daily reminder at departure time</Text>
+        <Switch
+          value={profile.remind !== false}
+          onValueChange={remind => onChange({ ...profile, remind })}
+          trackColor={{ true: colors.accentBright }}
+        />
+      </View>
+
       <Pressable onPress={onRemove} style={styles.removeBtn}>
         <Text style={styles.removeBtnText}>Remove</Text>
       </Pressable>
@@ -163,35 +258,35 @@ function ProfileCard({
 // --- Station picker (ALERT-ENTRY) ---
 
 function StationPicker({
-  lineId,
   title,
   onPick,
   onBack,
 }: {
-  lineId: string;
   title: string;
-  onPick: (name: string) => void;
-  onBack: () => void;
+  onPick: (s: StationEntry) => void;
+  onBack?: () => void;
 }) {
   const [query, setQuery] = useState('');
 
   const stations = useMemo(() => {
     const base = STATION_LIST
-      .filter(s => s.lines.includes(lineId))
+      .filter(s => s.lines.some(l => KNOWN_LINE_IDS.has(l)))
       .sort((a, b) => a.name.localeCompare(b.name));
     if (!query.trim()) return base;
     const q = query.toLowerCase();
     return base.filter(s =>
       s.name.toLowerCase().includes(q) || s.fullName.toLowerCase().includes(q),
     );
-  }, [lineId, query]);
+  }, [query]);
 
   return (
     <View style={{ flex: 1 }}>
       <View style={styles.pickerNav}>
-        <Pressable onPress={onBack}>
-          <Text style={styles.pickerNavBtn}>‹ Back</Text>
-        </Pressable>
+        {onBack ? (
+          <Pressable onPress={onBack}>
+            <Text style={styles.pickerNavBtn}>‹ Back</Text>
+          </Pressable>
+        ) : null}
         <Text style={styles.pickerNavTitle}>{title}</Text>
       </View>
       <TextInput
@@ -207,17 +302,78 @@ function StationPicker({
         keyExtractor={s => s.id}
         keyboardShouldPersistTaps="handled"
         renderItem={({ item }) => (
-          <Pressable style={styles.stationRow} onPress={() => onPick(item.name)}>
+          <Pressable style={styles.stationRow} onPress={() => onPick(item)}>
             <Text style={styles.stationName}>{item.name}</Text>
-            {item.fullName !== item.name && (
-              <Text style={styles.stationFull}>{item.fullName}</Text>
-            )}
+            <Text style={styles.stationFull}>
+              {item.lines.filter(l => KNOWN_LINE_IDS.has(l)).map(lineDisplayName).join(' · ')}
+            </Text>
           </Pressable>
         )}
         ListEmptyComponent={
           <Text style={styles.pickerEmpty}>No stations found</Text>
         }
       />
+    </View>
+  );
+}
+
+// --- Line picker (multi-select) ---
+
+function LinePicker({
+  origin,
+  destination,
+  selected,
+  onToggle,
+  onBack,
+  onNext,
+}: {
+  origin: StationEntry | null;
+  destination: StationEntry | null;
+  selected: string[];
+  onToggle: (id: string) => void;
+  onBack: () => void;
+  onNext: () => void;
+}) {
+  // Lines at either end first, then the rest.
+  const near = new Set([...(origin?.lines ?? []), ...(destination?.lines ?? [])]);
+  const ordered = [
+    ...ALL_LINES.filter(l => near.has(l.id)),
+    ...ALL_LINES.filter(l => !near.has(l.id)),
+  ];
+  return (
+    <View style={{ flex: 1 }}>
+      <View style={styles.pickerNav}>
+        <Pressable onPress={onBack}>
+          <Text style={styles.pickerNavBtn}>‹ Back</Text>
+        </Pressable>
+        <Text style={styles.pickerNavTitle}>Which lines do you use?</Text>
+        <Pressable
+          onPress={onNext}
+          disabled={!selected.length}
+          style={[styles.confirmBtn, !selected.length && { opacity: 0.4 }]}
+        >
+          <Text style={styles.confirmBtnText}>Next →</Text>
+        </Pressable>
+      </View>
+      <Text style={styles.hint}>
+        Pick every line on the journey, including any you change onto.
+      </Text>
+      <ScrollView contentContainerStyle={styles.lineGrid}>
+        {ordered.map(l => {
+          const on = selected.includes(l.id);
+          const color = lineColor(l.id);
+          return (
+            <Pressable
+              key={l.id}
+              style={[styles.lineChip, { borderColor: color }, on && { backgroundColor: color }]}
+              onPress={() => onToggle(l.id)}
+            >
+              <View style={[styles.lineColorDot, { backgroundColor: on ? '#fff' : color }]} />
+              <Text style={[styles.lineChipText, on && { color: '#fff' }]}>{l.name}</Text>
+            </Pressable>
+          );
+        })}
+      </ScrollView>
     </View>
   );
 }
@@ -253,6 +409,7 @@ function TimePicker({
           <Text style={styles.confirmBtnText}>Add →</Text>
         </Pressable>
       </View>
+      <Text style={styles.hint}>We watch from an hour before to an hour after.</Text>
       <FlatList
         ref={flatRef}
         data={TIME_SLOTS}
@@ -273,9 +430,9 @@ function TimePicker({
   );
 }
 
-// --- Add profile modal (ALERT-ENTRY) ---
+// --- Add custom alert modal (ALERT-ENTRY) ---
 
-type ModalStep = 'line' | 'origin' | 'destination' | 'time';
+type ModalStep = 'origin' | 'destination' | 'lines' | 'time';
 
 interface AddModalProps {
   visible: boolean;
@@ -284,44 +441,57 @@ interface AddModalProps {
 }
 
 function AddProfileModal({ visible, onClose, onAdd }: AddModalProps) {
-  const [step, setStep] = useState<ModalStep>('line');
-  const [selectedLine, setSelectedLine] = useState('');
-  const [selectedOrigin, setSelectedOrigin] = useState('');
-  const [selectedDestination, setSelectedDestination] = useState('');
+  const [step, setStep] = useState<ModalStep>('origin');
+  const [origin, setOrigin] = useState<StationEntry | null>(null);
+  const [destination, setDestination] = useState<StationEntry | null>(null);
+  const [lines, setLines] = useState<string[]>([]);
   const [selectedSlot, setSelectedSlot] = useState(DEFAULT_SLOT);
 
   const reset = () => {
-    setStep('line');
-    setSelectedLine('');
-    setSelectedOrigin('');
-    setSelectedDestination('');
+    setStep('origin');
+    setOrigin(null);
+    setDestination(null);
+    setLines([]);
     setSelectedSlot(DEFAULT_SLOT);
   };
 
   const handleClose = () => { reset(); onClose(); };
 
+  const pickDestination = (d: StationEntry) => {
+    setDestination(d);
+    // Pre-tick the lines that serve both ends (a direct journey).
+    const shared = (origin?.lines ?? []).filter(l => d.lines.includes(l) && KNOWN_LINE_IDS.has(l));
+    setLines(shared);
+    setStep('lines');
+  };
+
+  const toggleLine = (id: string) =>
+    setLines(cur => (cur.includes(id) ? cur.filter(l => l !== id) : [...cur, id]));
+
   const handleConfirm = () => {
-    const h = Math.floor(selectedSlot / 2);
-    const m = (selectedSlot % 2) * 30;
-    const hhmm = `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
+    const hhmm = TIME_SLOTS[selectedSlot];
     const profile: PushSlotProfile = {
       id: `profile-${Date.now()}`,
-      line: selectedLine,
-      origin: selectedOrigin,
-      destination: selectedDestination,
+      line: lines[0],
+      lines,
+      origin: origin?.name ?? '',
+      destination: destination?.name ?? '',
       slots: slotsFromUsualTime(hhmm),
       days: [1, 2, 3, 4, 5],
       enabled: true,
+      alertOn: 'any',
+      remind: false,
+      source: 'custom',
     };
     reset();
     onAdd(profile);
   };
 
   const stepTitle: Record<ModalStep, string> = {
-    line: 'Pick a line',
-    origin: 'Origin station',
-    destination: 'Destination station',
-    time: 'Departure time',
+    origin: 'New alert',
+    destination: 'New alert',
+    lines: 'New alert',
+    time: 'New alert',
   };
 
   return (
@@ -334,39 +504,29 @@ function AddProfileModal({ visible, onClose, onAdd }: AddModalProps) {
           </Pressable>
         </View>
 
-        {step === 'line' && (
-          <ScrollView contentContainerStyle={styles.lineGrid}>
-            {ALL_LINES.map(l => {
-              const color = lineColors[l.id] ?? colors.accentBright;
-              return (
-                <Pressable
-                  key={l.id}
-                  style={[styles.lineChip, { borderColor: color }]}
-                  onPress={() => { setSelectedLine(l.id); setStep('origin'); }}
-                >
-                  <View style={[styles.lineColorDot, { backgroundColor: color }]} />
-                  <Text style={styles.lineChipText}>{l.name}</Text>
-                </Pressable>
-              );
-            })}
-          </ScrollView>
-        )}
-
         {step === 'origin' && (
           <StationPicker
-            lineId={selectedLine}
             title="Where do you board?"
-            onPick={name => { setSelectedOrigin(name); setStep('destination'); }}
-            onBack={() => setStep('line')}
+            onPick={s => { setOrigin(s); setStep('destination'); }}
           />
         )}
 
         {step === 'destination' && (
           <StationPicker
-            lineId={selectedLine}
             title="Where do you get off?"
-            onPick={name => { setSelectedDestination(name); setStep('time'); }}
+            onPick={pickDestination}
             onBack={() => setStep('origin')}
+          />
+        )}
+
+        {step === 'lines' && (
+          <LinePicker
+            origin={origin}
+            destination={destination}
+            selected={lines}
+            onToggle={toggleLine}
+            onBack={() => setStep('destination')}
+            onNext={() => setStep('time')}
           />
         )}
 
@@ -374,7 +534,7 @@ function AddProfileModal({ visible, onClose, onAdd }: AddModalProps) {
           <TimePicker
             selected={selectedSlot}
             onSelect={setSelectedSlot}
-            onBack={() => setStep('destination')}
+            onBack={() => setStep('lines')}
             onConfirm={handleConfirm}
           />
         )}
@@ -385,63 +545,72 @@ function AddProfileModal({ visible, onClose, onAdd }: AddModalProps) {
 
 // --- Main screen ---
 
-export default function PushSlotsScreen({ journeys, onBack }: Props) {
+export default function PushSlotsScreen({ journeys, assessments, onBack }: Props) {
   const [profiles, setProfiles] = useState<PushSlotProfile[]>([]);
+  const [loaded, setLoaded] = useState(false);
+  const [dismissed, setDismissed] = useState<string[]>([]);
   const [showAdd, setShowAdd] = useState(false);
   const [permGranted, setPermGranted] = useState<boolean | null>(null);
 
   useEffect(() => {
     ensurePermission().then(setPermGranted);
-    loadProfiles().then(setProfiles);
+    loadProfiles().then(p => { setProfiles(p); setLoaded(true); });
+    AsyncStorage.getItem(DISMISSED_KEY)
+      .then(raw => setDismissed(raw ? (JSON.parse(raw) as string[]) : []))
+      .catch(() => {});
   }, []);
+
+  const suggestions = useMemo(
+    () => (loaded ? suggestAlerts(journeys, { existing: profiles, assessments, dismissed }) : []),
+    [loaded, journeys, profiles, assessments, dismissed],
+  );
 
   const persist = useCallback(async (next: PushSlotProfile[]) => {
     setProfiles(next);
     await saveProfiles(next);
     await scheduleNext24h(next).catch(() => {});
-    const anyEnabled = next.some(p => p.enabled && p.line);
+    const anyEnabled = next.some(p => p.enabled && profileLines(p).length);
     if (anyEnabled) {
       await registerPushSlotsTask().catch(() => {});
+      runAlertCheck(next).catch(() => {}); // a new alert should not wait for the next wake
     } else {
       await unregisterPushSlotsTask().catch(() => {});
     }
   }, []);
 
-  const handleToggle = useCallback(
-    (id: string) => {
-      const next = profiles.map(p =>
-        p.id === id ? { ...p, enabled: !p.enabled } : p,
-      );
-      persist(next);
-    },
+  const handleChange = useCallback(
+    (next: PushSlotProfile) => persist(profiles.map(p => (p.id === next.id ? next : p))),
     [profiles, persist],
   );
 
   const handleRemove = useCallback(
-    async (id: string) => {
-      await removeProfile(id);
-      const next = profiles.filter(p => p.id !== id);
-      await persist(next);
-    },
-    [profiles, persist],
-  );
-
-  const handleDaysChange = useCallback(
-    (id: string, days: number[]) => {
-      const next = profiles.map(p => (p.id === id ? { ...p, days } : p));
-      persist(next);
-    },
+    (id: string) => persist(profiles.filter(p => p.id !== id)),
     [profiles, persist],
   );
 
   const handleAdd = useCallback(
     (profile: PushSlotProfile) => {
       setShowAdd(false);
-      const next = [...profiles, profile];
-      persist(next);
+      persist([...profiles, profile]);
     },
     [profiles, persist],
   );
+
+  const addSuggestions = useCallback(
+    (list: AlertSuggestion[]) => {
+      const now = Date.now();
+      persist([...profiles, ...list.map((s, i) => suggestionToProfile(s, now + i))]);
+    },
+    [profiles, persist],
+  );
+
+  const dismiss = useCallback((key: string) => {
+    setDismissed(cur => {
+      const next = [...cur, key];
+      AsyncStorage.setItem(DISMISSED_KEY, JSON.stringify(next)).catch(() => {});
+      return next;
+    });
+  }, []);
 
   return (
     <View style={styles.container}>
@@ -451,7 +620,7 @@ export default function PushSlotsScreen({ journeys, onBack }: Props) {
         </Pressable>
         <Text style={styles.title}>Delay alerts</Text>
         <Pressable onPress={() => setShowAdd(true)} style={styles.addBtn}>
-          <Text style={styles.addBtnText}>+ Add</Text>
+          <Text style={styles.addBtnText}>+ Custom</Text>
         </Pressable>
       </View>
 
@@ -462,29 +631,58 @@ export default function PushSlotsScreen({ journeys, onBack }: Props) {
       )}
 
       <ScrollView contentContainerStyle={{ paddingBottom: spacing.l }}>
-        {profiles.length === 0 ? (
-          <View style={styles.emptyState}>
-            <Text style={styles.emptyTitle}>No alert profiles yet</Text>
-            <Text style={styles.emptyBody}>
-              Tap "Add" to set up a line + departure window. When a disruption
-              appears during your usual travel time, you'll get an immediate
-              notification next time you open the app.
-            </Text>
-            <Pressable style={styles.emptyAddBtn} onPress={() => setShowAdd(true)}>
-              <Text style={styles.emptyAddBtnText}>Set up first alert</Text>
-            </Pressable>
+        {suggestions.length > 0 && (
+          <View style={styles.section}>
+            <View style={styles.sectionHeader}>
+              <Text style={styles.sectionTitle}>Suggested from your journeys</Text>
+              {suggestions.length > 1 && (
+                <Pressable onPress={() => addSuggestions(suggestions)}>
+                  <Text style={styles.sectionAction}>Add all {suggestions.length}</Text>
+                </Pressable>
+              )}
+            </View>
+            {suggestions.map(s => (
+              <SuggestionCard
+                key={s.key}
+                s={s}
+                onAdd={() => addSuggestions([s])}
+                onDismiss={() => dismiss(s.key)}
+              />
+            ))}
           </View>
-        ) : (
-          profiles.map(p => (
-            <ProfileCard
-              key={p.id}
-              profile={p}
-              onToggle={() => handleToggle(p.id)}
-              onRemove={() => handleRemove(p.id)}
-              onDaysChange={days => handleDaysChange(p.id, days)}
-            />
-          ))
         )}
+
+        <View style={styles.section}>
+          {profiles.length > 0 && <Text style={styles.sectionTitle}>Your alerts</Text>}
+          {loaded && profiles.length === 0 ? (
+            <View style={styles.emptyState}>
+              <Text style={styles.emptyTitle}>No alerts yet</Text>
+              <Text style={styles.emptyBody}>
+                {suggestions.length
+                  ? 'Add a suggestion above, or set up a custom alert for any journey.'
+                  : 'Set up an alert for a journey you make regularly. Once you have a few weeks of journeys, suggestions appear here.'}
+              </Text>
+              <Pressable style={styles.emptyAddBtn} onPress={() => setShowAdd(true)}>
+                <Text style={styles.emptyAddBtnText}>Set up a custom alert</Text>
+              </Pressable>
+            </View>
+          ) : (
+            profiles.map(p => (
+              <ProfileCard
+                key={p.id}
+                profile={p}
+                onChange={handleChange}
+                onRemove={() => handleRemove(p.id)}
+              />
+            ))
+          )}
+        </View>
+
+        <Text style={styles.footnote}>
+          The app checks TfL when you open it and whenever iOS lets it run in the
+          background, so an alert can arrive late. It only alerts during each
+          alert's days and times.
+        </Text>
       </ScrollView>
 
       <AddProfileModal
@@ -497,6 +695,28 @@ export default function PushSlotsScreen({ journeys, onBack }: Props) {
 }
 
 const styles = StyleSheet.create({
+  section: { marginBottom: spacing.m },
+  sectionHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  sectionTitle: { color: colors.textDim, fontSize: 13, fontWeight: '700', textTransform: 'uppercase', marginBottom: spacing.s },
+  sectionAction: { color: colors.accentBright, fontSize: 14, fontWeight: '600', marginBottom: spacing.s },
+  suggestCard: { borderColor: colors.accentBright, borderStyle: 'dashed' },
+  cardOff: { opacity: 0.6 },
+  cardMeta: { color: colors.text, fontSize: 12.5, marginTop: 4 },
+  stripeCol: { flexDirection: 'row', gap: 2, alignSelf: 'stretch', marginRight: spacing.s },
+  suggestActions: { flexDirection: 'row', justifyContent: 'flex-end', gap: spacing.s },
+  primaryBtn: { backgroundColor: colors.accentBright, borderRadius: 8, paddingVertical: spacing.xs, paddingHorizontal: spacing.m },
+  primaryBtnText: { color: '#fff', fontSize: 14, fontWeight: '700' },
+  ghostBtn: { paddingVertical: spacing.xs, paddingHorizontal: spacing.m },
+  ghostBtnText: { color: colors.textDim, fontSize: 14, fontWeight: '600' },
+  optionRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: spacing.s },
+  optionLabel: { color: colors.text, fontSize: 13.5, flex: 1, marginRight: spacing.s },
+  segment: { flexDirection: 'row', borderWidth: 1, borderColor: colors.cardBorder, borderRadius: 8, overflow: 'hidden' },
+  segmentBtn: { paddingVertical: spacing.xs, paddingHorizontal: spacing.s },
+  segmentBtnActive: { backgroundColor: colors.accentBright },
+  segmentText: { color: colors.textDim, fontSize: 12.5, fontWeight: '600' },
+  segmentTextActive: { color: '#fff' },
+  hint: { color: colors.textDim, fontSize: 13, marginBottom: spacing.s },
+  footnote: { color: colors.textDim, fontSize: 12, lineHeight: 17, textAlign: 'center', paddingHorizontal: spacing.m },
   container: { flex: 1 },
   headerRow: {
     flexDirection: 'row',
@@ -528,7 +748,7 @@ const styles = StyleSheet.create({
     marginBottom: spacing.m,
   },
   cardHeader: { flexDirection: 'row', alignItems: 'center', gap: spacing.s, marginBottom: spacing.s },
-  lineIndicator: { width: 4, borderRadius: 2, alignSelf: 'stretch', marginRight: spacing.s },
+  lineIndicator: { width: 4, borderRadius: 2, alignSelf: 'stretch' },
   cardTitle: { color: colors.text, fontSize: 15, fontWeight: '700' },
   cardSub: { color: colors.textDim, fontSize: 12.5, marginTop: 2 },
   dayRow: { flexDirection: 'row', gap: spacing.xs, marginBottom: spacing.s },

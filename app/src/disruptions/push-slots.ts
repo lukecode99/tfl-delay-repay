@@ -3,15 +3,19 @@
 // days-of-week and 30-minute departure-slot indices when they usually travel.
 // Slot index math: slot 0 = 00:00–00:30, slot N = N*30min–(N+1)*30min, max 47.
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import type { StoredJourney } from '../journeys/db';
 import type { JourneyCluster } from '../notifications/cluster';
 
 const STORAGE_KEY = 'push-slots-v1';
 const PHASE1_KEY = 'tfl-push-subscriptions-v1'; // cleared on first load
 
+export type AlertLevel = 'any' | 'major';
+
 export interface PushSlotProfile {
   id: string;
-  line: string;        // TfL line ID (e.g. 'jubilee', 'elizabeth')
+  /** Primary TfL line ID (e.g. 'jubilee'). Always lines[0] after loadProfiles(). */
+  line: string;
+  /** Every line this commute uses (interchange journeys have several). */
+  lines?: string[];
   origin: string;      // display only
   destination: string; // display only
   /** 30-min slot indices (0–47) representing the usual departure window */
@@ -19,6 +23,31 @@ export interface PushSlotProfile {
   /** ISO days of week: 1=Mon … 7=Sun */
   days: number[];
   enabled: boolean;
+  /** Which statuses alert: any disruption, or only major ones. Default 'any'. */
+  alertOn?: AlertLevel;
+  /** Daily "check before you leave" reminder even when service is good.
+   *  Undefined (profiles saved before this field) = true, to keep old behaviour. */
+  remind?: boolean;
+  /** Where the profile came from — 'suggested' profiles were built from history. */
+  source?: 'custom' | 'suggested';
+}
+
+/** Every line a profile watches (handles pre-`lines` profiles). */
+export function profileLines(p: PushSlotProfile): string[] {
+  const ls = p.lines?.filter(Boolean) ?? [];
+  if (ls.length) return ls;
+  return p.line ? [p.line] : [];
+}
+
+/** Normalise a stored profile to the current shape. */
+export function normaliseProfile(p: PushSlotProfile): PushSlotProfile {
+  const lines = profileLines(p);
+  return { ...p, lines, line: lines[0] ?? '', alertOn: p.alertOn ?? 'any' };
+}
+
+/** Unique enabled line ids across profiles — the user's "your lines". */
+export function enabledLineIds(profiles: PushSlotProfile[]): string[] {
+  return [...new Set(profiles.filter(p => p.enabled).flatMap(profileLines))];
 }
 
 // --- Line catalogue ---
@@ -113,7 +142,7 @@ export async function loadProfiles(): Promise<PushSlotProfile[]> {
   }
   try {
     const raw = await AsyncStorage.getItem(STORAGE_KEY);
-    return raw ? (JSON.parse(raw) as PushSlotProfile[]) : [];
+    return raw ? (JSON.parse(raw) as PushSlotProfile[]).map(normaliseProfile) : [];
   } catch {
     return [];
   }
@@ -143,56 +172,24 @@ export function clusterToProfile(cluster: JourneyCluster): PushSlotProfile {
   return {
     id: `profile-${Date.now()}-${cluster.dayOfWeek}`,
     line: cluster.lines[0] ?? '',
+    lines: [...cluster.lines],
     origin: cluster.origin,
     destination: cluster.destination ?? '',
     slots: slotsFromUsualTime(cluster.avgTapIn),
     days: [cluster.dayOfWeek],
     enabled: true,
+    alertOn: 'any',
+    remind: false,
+    source: 'suggested',
   };
 }
 
-// --- Inference from journey history ---
-
-/**
- * Cluster journeys into candidate PushSlotProfiles. Groups by (origin, destination,
- * dayOfWeek); groups with ≥3 journeys become a profile suggestion. Line is left
- * empty — the user must pick it in the UI.
- */
-export function inferProfiles(journeys: StoredJourney[]): PushSlotProfile[] {
-  interface Bucket {
-    origin: string; destination: string; dow: number;
-    times: number[]; // minutes-since-midnight
-  }
-  const buckets = new Map<string, Bucket>();
-
-  for (const j of journeys) {
-    if (!j.tapInTime || !j.destination) continue;
-    const [h, m] = j.tapInTime.split(':').map(Number);
-    const mins = (h || 0) * 60 + (m || 0);
-    const d = new Date(j.date + 'T00:00:00');
-    const dow = d.getDay() === 0 ? 7 : d.getDay();
-    const key = `${j.origin}|${j.destination}|${dow}`;
-    if (!buckets.has(key)) {
-      buckets.set(key, { origin: j.origin, destination: j.destination, dow, times: [] });
-    }
-    buckets.get(key)!.times.push(mins);
-  }
-
-  const profiles: PushSlotProfile[] = [];
-  for (const b of buckets.values()) {
-    if (b.times.length < 3) continue;
-    const avgMins = Math.round(b.times.reduce((a, x) => a + x, 0) / b.times.length);
-    const hh = String(Math.floor(avgMins / 60)).padStart(2, '0');
-    const mm = String(avgMins % 60).padStart(2, '0');
-    profiles.push({
-      id: `inferred-${b.origin}-${b.dow}`.replace(/\s+/g, '-').toLowerCase(),
-      line: '',
-      origin: b.origin,
-      destination: b.destination,
-      slots: slotsFromUsualTime(`${hh}:${mm}`),
-      days: [b.dow],
-      enabled: false, // user must set line before enabling
-    });
-  }
-  return profiles.slice(0, 6);
+/** [1,2,3,4,5] → "Mon–Fri"; [6,7] → "Sat–Sun"; [1,3] → "Mon, Wed". */
+export function daysLabel(days: number[]): string {
+  const d = [...new Set(days)].sort((a, b) => a - b);
+  if (!d.length) return 'No days';
+  if (d.length === 7) return 'Every day';
+  const contiguous = d.every((x, i) => i === 0 || x === d[i - 1] + 1);
+  if (contiguous && d.length >= 3) return `${DOW_LABELS[d[0]]}–${DOW_LABELS[d[d.length - 1]]}`;
+  return d.map(x => DOW_LABELS[x]).join(', ');
 }

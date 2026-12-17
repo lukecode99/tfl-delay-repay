@@ -1,8 +1,8 @@
 // Side-effect imports: register background fetch tasks at module evaluation
 // time (required by expo-task-manager before any component mounts).
-import './src/notifications/background-task';
 import './src/disruptions/background-task';
 import { StatusBar } from 'expo-status-bar';
+import * as TaskManager from 'expo-task-manager';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, AppState, Linking, Pressable, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
@@ -10,7 +10,7 @@ import * as Notifications from 'expo-notifications';
 import { ClaimRecord, listClaims } from './src/claims/db';
 import { initLedger, refreshLedger, getLiveSnapshot } from './src/data/ledger-store';
 import type { LedgerSnapshot } from './src/eligibility/ledger-json';
-import { loadProfiles } from './src/disruptions/push-slots';
+import { enabledLineIds, loadProfiles } from './src/disruptions/push-slots';
 import StatusBoardScreen from './src/screens/StatusBoardScreen';
 import { checkDisruptions } from './src/disruptions/check';
 import PushSlotsScreen from './src/screens/PushSlotsScreen';
@@ -60,6 +60,7 @@ type AppMode = 'home' | 'journeys' | 'refunds' | 'rail' | 'stats' | 'log' | 'not
 // First-launch guide (16-Jul): shows once, then never again. Bump the key to
 // re-show after a flow change big enough that existing users need the tour.
 const WELCOME_SEEN_KEY = 'welcome-seen-v1';
+const LEGACY_ALERT_TASK_ID = 'tfl-delay-check';
 
 export default function App() {
   const [mode, setMode] = useState<AppMode>('home');
@@ -80,9 +81,12 @@ export default function App() {
       if (r.dataNote) setLedgerNote(r.dataNote);
       setSnapshot(getLiveSnapshot());
     });
-    loadProfiles().then(profiles => {
-      setYourLineIds(profiles.filter(p => p.enabled && p.line).map(p => p.line));
-    });
+    loadProfiles().then(profiles => setYourLineIds(enabledLineIds(profiles)));
+    // The pre-PUSH-SLOTS alert system (task 'tfl-delay-check') was removed;
+    // unregister it on phones that enabled it once so it stops waking the app.
+    TaskManager.isTaskRegisteredAsync(LEGACY_ALERT_TASK_ID)
+      .then(r => (r ? TaskManager.unregisterTaskAsync(LEGACY_ALERT_TASK_ID) : undefined))
+      .catch(() => {});
   }, []);
 
   // --- TfL state ---
@@ -111,6 +115,11 @@ export default function App() {
   // HOME-LAUNCH: tap a claim-deadline notification → deep-link to journey detail
   const handleNotificationResponse = useCallback(
     (response: Notifications.NotificationResponse) => {
+      // Delay alerts and departure reminders open the live status board.
+      if (response.notification.request.content.data?.kind === 'disruption') {
+        setMode('status');
+        return;
+      }
       const journeyId = response.notification.request.content.data?.journeyId as number | undefined;
       if (journeyId == null) return;
       const j = journeys.find(x => x.id === journeyId);
@@ -378,9 +387,7 @@ export default function App() {
             assessments={assessments}
             onBack={() => {
               // Reload your-line ids in case the user added/removed profiles
-              loadProfiles().then(profiles => {
-                setYourLineIds(profiles.filter(p => p.enabled && p.line).map(p => p.line));
-              });
+              loadProfiles().then(profiles => setYourLineIds(enabledLineIds(profiles)));
               setMode('home');
             }}
           />

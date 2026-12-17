@@ -11,7 +11,7 @@ import {
   View,
 } from 'react-native';
 import { getLiveSnapshot, forceRefreshLedger } from '../data/ledger-store';
-import { loadProfiles } from '../disruptions/push-slots';
+import { enabledLineIds, loadProfiles } from '../disruptions/push-slots';
 import {
   buildStatusBoard,
   type StatusBoard,
@@ -124,7 +124,7 @@ export default function StatusBoardScreen({ journeys, onClose }: Props) {
 
   const buildBoard = useCallback(() => {
     loadProfiles().then(profiles => {
-      const yourLineIds = profiles.filter(p => p.enabled && p.line).map(p => p.line);
+      const yourLineIds = enabledLineIds(profiles);
       const snapshot = getLiveSnapshot();
       const now = new Date();
       const overlaps = journeys.map(j => ({ date: j.date, tapInTime: j.tapInTime }));

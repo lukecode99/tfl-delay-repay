@@ -15,7 +15,7 @@ const STRIP_SUFFIXES = [
   ' Station',
 ];
 
-function normalize(name: string): string {
+export function normalizeStation(name: string): string {
   let n = name.trim();
   for (const s of STRIP_SUFFIXES) {
     if (n.endsWith(s)) {
@@ -30,11 +30,11 @@ function normalize(name: string): string {
 // Pre-build a lowercase-keyed map once at module load
 const GRAPH_LOWER: Record<string, string[]> = {};
 for (const [k, v] of Object.entries(GRAPH)) {
-  GRAPH_LOWER[normalize(k)] = v;
+  GRAPH_LOWER[normalizeStation(k)] = v;
 }
 
-function linesFor(station: string): string[] {
-  return GRAPH_LOWER[normalize(station)] ?? [];
+export function linesForStation(station: string): string[] {
+  return GRAPH_LOWER[normalizeStation(station)] ?? [];
 }
 
 /**
@@ -43,9 +43,9 @@ function linesFor(station: string): string[] {
  * journey). Returns [] if neither station is recognised.
  */
 export function inferLines(origin: string, destination: string | null): string[] {
-  const oLines = linesFor(origin);
+  const oLines = linesForStation(origin);
   if (!destination) return oLines;
-  const dLines = linesFor(destination);
+  const dLines = linesForStation(destination);
 
   // Direct service: lines that serve both stations
   const shared = oLines.filter(l => dLines.includes(l));
@@ -58,5 +58,5 @@ export function inferLines(origin: string, destination: string | null): string[]
 
 /** True if the station exists in the bundled graph. */
 export function stationKnown(name: string): boolean {
-  return normalize(name) in GRAPH_LOWER;
+  return normalizeStation(name) in GRAPH_LOWER;
 }
