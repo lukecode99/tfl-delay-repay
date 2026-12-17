@@ -386,12 +386,15 @@ function TimePicker({
   onSelect,
   onBack,
   onConfirm,
+  summary,
 }: {
   selected: number;
   onSelect: (slot: number) => void;
   onBack: () => void;
   onConfirm: () => void;
+  summary: { route: string; lines: string[] };
 }) {
+  const watched = useMemo(() => new Set(slotsFromUsualTime(TIME_SLOTS[selected])), [selected]);
   const flatRef = useRef<FlatList>(null);
 
   useEffect(() => {
@@ -411,6 +414,13 @@ function TimePicker({
         </Pressable>
       </View>
       <Text style={styles.hint}>We watch from an hour before to an hour after.</Text>
+      <View style={styles.summaryCard}>
+        <Text style={styles.cardTitle}>{summary.route} · {linesText(summary.lines)}</Text>
+        <Text style={styles.cardSub}>
+          Mon–Fri · {slotRangeLabel([...watched])} · any delay · no daily reminder
+        </Text>
+        <Text style={styles.cardSub}>You can change days and options on the alert afterwards.</Text>
+      </View>
       <FlatList
         ref={flatRef}
         data={TIME_SLOTS}
@@ -418,12 +428,21 @@ function TimePicker({
         getItemLayout={(_, i) => ({ length: 52, offset: 52 * i, index: i })}
         renderItem={({ item, index }) => (
           <Pressable
-            style={[styles.timeSlotRow, selected === index && styles.timeSlotRowSelected]}
+            style={[
+              styles.timeSlotRow,
+              watched.has(index) && styles.timeSlotRowWatched,
+              selected === index && styles.timeSlotRowSelected,
+            ]}
             onPress={() => onSelect(index)}
           >
             <Text style={[styles.timeSlotText, selected === index && styles.timeSlotTextSelected]}>
               {item}
             </Text>
+            {selected === index ? (
+              <Text style={[styles.timeSlotTag, styles.timeSlotTextSelected]}>usual time</Text>
+            ) : watched.has(index) ? (
+              <Text style={styles.timeSlotTag}>watched</Text>
+            ) : null}
           </Pressable>
         )}
       />
@@ -488,18 +507,16 @@ function AddProfileModal({ visible, onClose, onAdd }: AddModalProps) {
     onAdd(profile);
   };
 
-  const stepTitle: Record<ModalStep, string> = {
-    origin: 'New alert',
-    destination: 'New alert',
-    lines: 'New alert',
-    time: 'New alert',
-  };
+  const STEP_NUMBER: Record<ModalStep, number> = { origin: 1, destination: 2, lines: 3, time: 4 };
 
   return (
     <Modal visible={visible} animationType="slide" presentationStyle="pageSheet" onRequestClose={handleClose}>
       <View style={styles.modalContainer}>
         <View style={styles.modalHeader}>
-          <Text style={styles.modalTitle}>{stepTitle[step]}</Text>
+          <View>
+            <Text style={styles.modalTitle}>New alert</Text>
+            <Text style={styles.stepLabel}>Step {STEP_NUMBER[step]} of 4</Text>
+          </View>
           <Pressable onPress={handleClose}>
             <Text style={styles.modalClose}>Cancel</Text>
           </Pressable>
@@ -536,6 +553,7 @@ function AddProfileModal({ visible, onClose, onAdd }: AddModalProps) {
             selected={selectedSlot}
             onSelect={setSelectedSlot}
             onBack={() => setStep('lines')}
+            summary={{ route: `${origin?.name ?? ''} → ${destination?.name ?? ''}`, lines }}
             onConfirm={handleConfirm}
           />
         )}
@@ -852,10 +870,23 @@ const styles = StyleSheet.create({
   confirmBtnText: { color: '#fff', fontSize: 14, fontWeight: '700' },
   timeSlotRow: {
     height: 52,
-    justifyContent: 'center',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
     paddingHorizontal: spacing.m,
     borderBottomWidth: StyleSheet.hairlineWidth,
     borderBottomColor: colors.cardBorder,
+  },
+  timeSlotRowWatched: { backgroundColor: colors.card },
+  timeSlotTag: { color: colors.textDim, fontSize: 12, fontWeight: '600' },
+  stepLabel: { color: colors.textDim, fontSize: 12, marginTop: 2 },
+  summaryCard: {
+    backgroundColor: colors.card,
+    borderColor: colors.cardBorder,
+    borderWidth: 1,
+    borderRadius: 12,
+    padding: spacing.m,
+    marginBottom: spacing.s,
   },
   timeSlotRowSelected: { backgroundColor: colors.accentBright },
   timeSlotText: { color: colors.text, fontSize: 18 },

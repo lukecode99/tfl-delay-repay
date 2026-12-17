@@ -13,7 +13,7 @@ How a suggestion is picked (`disruptions/suggest.ts`, pure):
 - Lines = a line serving both stations (tube graph). If there isn't one (an interchange), the lines the journey planner used on at least half the trips, at most 3.
 - Score = trips, + trips in the last 30 days again, + 0.5 per trip that hit a recorded disruption (from the eligibility assessments, which use the collector ledger).
 
-**2. Custom alerts, reworked.** The flow is now: boarding station → destination → lines (multi-select; the lines serving both ends are pre-ticked, and lines at either station are listed first) → usual departure time. Each alert card can then edit:
+**2. Custom alerts, reworked.** The flow is now: boarding station → destination → lines (multi-select; the lines serving both ends are pre-ticked, and lines at either station are listed first) → usual departure time. Each step shows "Step N of 4", and the time step shows a summary of the alert (route, lines, watched window, Mon–Fri, any delay, no reminder) and highlights the watched half-hours, matching the wireframes. Each alert card can then edit:
 - days (chips, as before),
 - **Alert me for:** Any delay / Major only (closures, suspensions, severe delays),
 - **Daily reminder at departure time** (the old "Time to check for delays" nag): off for new alerts, still on for alerts saved before this change.
