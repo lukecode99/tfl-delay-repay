@@ -6,7 +6,7 @@
 // silences "Minor Delays" on the Central. A line seen back at good service
 // clears its state, so a second episode later the same day alerts again.
 // Moving from a major status to a minor one (an improvement) does not alert.
-// All clock maths is in Europe/London, so the push service (push-worker/,
+// All clock maths is in Europe/London, so the push service (notify-service/,
 // running in UTC) and the phone reach the same answer.
 import { lineDisplayName, profileLines, type PushSlotProfile } from './profile';
 

@@ -1,4 +1,4 @@
-// Registers this phone with the push service (push-worker/) so delay alerts
+// Registers this phone with the push service (notify-service/) so delay alerts
 // arrive within ~5 minutes even when the app hasn't been opened.
 //
 // Sent: an Expo push token and, per enabled alert, its lines, days, 30-min
@@ -60,7 +60,7 @@ export function registrationProfiles(profiles: PushSlotProfile[]) {
 }
 
 function endpoint(id: string): string {
-  return `${PUSH_API_URL.replace(/\/+$/, '')}/v1/devices/${encodeURIComponent(id)}`;
+  return `${PUSH_API_URL.replace(/\/+$/, '')}/v1/tfl/devices/${encodeURIComponent(id)}`;
 }
 
 function headers(): Record<string, string> {

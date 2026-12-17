@@ -1,5 +1,5 @@
 // Alert profile model and line catalogue. Pure (no React Native imports) so
-// the push service (push-worker/) bundles it alongside evaluate.ts.
+// the push service (notify-service/) bundles it alongside evaluate.ts.
 
 export type AlertLevel = 'any' | 'major';
 

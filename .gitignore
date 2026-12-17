@@ -9,3 +9,7 @@ app/android/
 app/.expo/
 app/dist/
 app/pnpm-lock.yaml
+
+# notify-service local state
+notify-service/.wrangler/
+notify-service/.dev.vars
