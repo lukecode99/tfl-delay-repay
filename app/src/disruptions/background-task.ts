@@ -15,6 +15,7 @@ import * as BackgroundFetch from 'expo-background-fetch';
 import * as Notifications from 'expo-notifications';
 import * as TaskManager from 'expo-task-manager';
 import { runAlertCheck } from './check';
+import { syncPushRegistration } from './push-register';
 import { loadProfiles, profileLines } from './push-slots';
 import { ONESHOT_PREFIX, scheduleNext24h } from './reminders';
 
@@ -31,6 +32,7 @@ TaskManager.defineTask(PUSH_SLOTS_TASK_ID, async () => {
     if (!enabled.length) return BackgroundFetch.BackgroundFetchResult.NoData;
 
     await scheduleNext24h(profiles);
+    await syncPushRegistration(profiles).catch(() => {});
     const fired = await runAlertCheck(profiles);
 
     return fired > 0

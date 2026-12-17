@@ -1,11 +1,11 @@
 // ALERT-EVAL: shared foreground/background alert decision.
-import { evaluateAlerts, isProfileActive, linesToCheck, londonDate } from '../disruptions/evaluate';
+import { evaluateAlerts, isProfileActive, linesToCheck, londonDate, londonParts } from '../disruptions/evaluate';
 import type { PushSlotProfile } from '../disruptions/push-slots';
 
-// Device-local dates, as the app sees them.
-const MON_0815 = new Date(2026, 11, 14, 8, 15); // Mon 14 Dec 2026 08:15
-const MON_1300 = new Date(2026, 11, 14, 13, 0);
-const TUE_0815 = new Date(2026, 11, 15, 8, 15);
+// December: London time = UTC.
+const MON_0815 = new Date('2026-12-14T08:15:00Z'); // Mon 14 Dec 2026 08:15
+const MON_1300 = new Date('2026-12-14T13:00:00Z');
+const TUE_0815 = new Date('2026-12-15T08:15:00Z');
 
 function profile(over: Partial<PushSlotProfile> = {}): PushSlotProfile {
   return {
@@ -86,6 +86,14 @@ describe('evaluateAlerts', () => {
   it('ignores informational statuses', () => {
     const info = { line: 'victoria', severity: 19, description: 'Information' };
     expect(evaluateAlerts([profile()], [info], MON_0815, null).alerts).toHaveLength(0);
+  });
+});
+
+describe('londonParts', () => {
+  it('uses London wall-clock time in summer (BST = UTC+1)', () => {
+    // 07:15 UTC on Mon 13 Jul 2026 is 08:15 in London.
+    expect(londonParts(new Date('2026-07-13T07:15:00Z'))).toEqual({ date: '2026-07-13', dow: 1, mins: 8 * 60 + 15 });
+    expect(isProfileActive(profile(), new Date('2026-07-13T07:15:00Z'))).toBe(true);
   });
 });
 

@@ -6,11 +6,9 @@
 // silences "Minor Delays" on the Central. A line seen back at good service
 // clears its state, so a second episode later the same day alerts again.
 // Moving from a major status to a minor one (an improvement) does not alert.
-import {
-  lineDisplayName,
-  profileLines,
-  type PushSlotProfile,
-} from './push-slots';
+// All clock maths is in Europe/London, so the push service (push-worker/,
+// running in UTC) and the phone reach the same answer.
+import { lineDisplayName, profileLines, type PushSlotProfile } from './profile';
 
 export interface LiveLineStatus {
   line: string;
@@ -47,27 +45,53 @@ export interface PlannedAlert {
   data: { kind: 'disruption'; line: string };
 }
 
-/** YYYY-MM-DD in Europe/London (not UTC — matters between 00:00 and 01:00 BST). */
-export function londonDate(d: Date): string {
-  return new Intl.DateTimeFormat('en-CA', {
-    timeZone: 'Europe/London',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-  }).format(d);
+const LONDON_PARTS = new Intl.DateTimeFormat('en-GB', {
+  timeZone: 'Europe/London',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+  weekday: 'short',
+  hour: '2-digit',
+  minute: '2-digit',
+  hourCycle: 'h23',
+});
+const DOW: Record<string, number> = { Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6, Sun: 7 };
+
+/** Europe/London calendar date, ISO day of week and minutes since midnight. */
+export function londonParts(d: Date): { date: string; dow: number; mins: number } {
+  try {
+    const p: Record<string, string> = {};
+    for (const part of LONDON_PARTS.formatToParts(d)) p[part.type] = part.value;
+    const mins = (Number(p.hour) % 24) * 60 + Number(p.minute);
+    if (DOW[p.weekday] && Number.isFinite(mins) && p.year) {
+      return { date: `${p.year}-${p.month}-${p.day}`, dow: DOW[p.weekday], mins };
+    }
+  } catch {
+    // fall through
+  }
+  // No usable Intl time zone support: the phone's own clock is London's.
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return {
+    date: `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`,
+    dow: d.getDay() === 0 ? 7 : d.getDay(),
+    mins: d.getHours() * 60 + d.getMinutes(),
+  };
 }
 
-function isoDow(d: Date): number {
-  return d.getDay() === 0 ? 7 : d.getDay();
+/** YYYY-MM-DD in Europe/London (not UTC — matters between 00:00 and 01:00 BST). */
+export function londonDate(d: Date): string {
+  return londonParts(d).date;
 }
 
 /**
  * A profile is "active" from 30 min before its window until 2 h ahead of now,
- * i.e. some slot in [nowSlot − 1, nowSlot + 4]. Same rule for both checks.
+ * i.e. some slot in [nowSlot − 1, nowSlot + 4], London time. Same rule
+ * everywhere: phone foreground, phone background, push service.
  */
 export function isProfileActive(p: PushSlotProfile, now: Date): boolean {
-  if (!p.enabled || !p.days.includes(isoDow(now))) return false;
-  const nowSlot = Math.floor((now.getHours() * 60 + now.getMinutes()) / 30);
+  const { dow, mins } = londonParts(now);
+  if (!p.enabled || !p.days.includes(dow)) return false;
+  const nowSlot = Math.floor(mins / 30);
   return p.slots.some(s => s >= nowSlot - 1 && s <= nowSlot + 4);
 }
 

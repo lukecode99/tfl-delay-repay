@@ -1,4 +1,6 @@
-// Runs the delay-alert check: fetch live status for the lines of every alert
+// On-device fallback for delay alerts. When the push service is set up and
+// this phone is registered (push-register.ts), alerts come from the server
+// and this check does nothing. Otherwise it runs the delay-alert check: fetch live status for the lines of every alert
 // profile that is in its travel window, decide what is new (evaluate.ts), fire
 // local notifications. Called from App.tsx when the app becomes active and
 // from the background-fetch task (background-task.ts). Both share one state
@@ -12,6 +14,7 @@ import {
   type AlertState,
 } from './evaluate';
 import { loadProfiles, type PushSlotProfile } from './push-slots';
+import { serverPushActive, syncPushRegistration } from './push-register';
 import { scheduleNext24h } from './reminders';
 
 const STATE_KEY = 'tfl-alert-state-v2';
@@ -42,6 +45,8 @@ export async function runAlertCheck(
   now: Date = new Date(),
 ): Promise<number> {
   try {
+    // The push service is alerting for us: stay quiet to avoid doubles.
+    if (await serverPushActive()) return 0;
     const all = profiles ?? (await loadProfiles());
     const lines = linesToCheck(all, now);
     if (!lines.length) return 0;
@@ -70,5 +75,6 @@ export async function runAlertCheck(
 export async function checkDisruptions(): Promise<void> {
   const profiles = await loadProfiles();
   await scheduleNext24h(profiles).catch(() => {}); // keep reminders topped up
-  await runAlertCheck(profiles);
+  await syncPushRegistration(profiles).catch(() => {}); // throttled; no-op until set up
+  await runAlertCheck(profiles); // no-op while server push is active
 }

@@ -46,7 +46,7 @@
       "bundler": "metro",
       "output": "single"
     },
-    "plugins": [],
+    "plugins": ["expo-notifications"],
     "owner": "nanoluke"
   }
 }

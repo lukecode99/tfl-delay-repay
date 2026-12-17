@@ -41,6 +41,7 @@ import {
   unregisterPushSlotsTask,
 } from '../disruptions/background-task';
 import { runAlertCheck } from '../disruptions/check';
+import { syncPushRegistration, type PushStatus } from '../disruptions/push-register';
 import { suggestAlerts, suggestionToProfile, type AlertSuggestion } from '../disruptions/suggest';
 import type { AssessmentMap } from '../eligibility/use-assessments';
 import type { StoredJourney } from '../journeys/db';
@@ -551,10 +552,15 @@ export default function PushSlotsScreen({ journeys, assessments, onBack }: Props
   const [dismissed, setDismissed] = useState<string[]>([]);
   const [showAdd, setShowAdd] = useState(false);
   const [permGranted, setPermGranted] = useState<boolean | null>(null);
+  const [pushStatus, setPushStatus] = useState<PushStatus>('not-set-up');
 
   useEffect(() => {
     ensurePermission().then(setPermGranted);
-    loadProfiles().then(p => { setProfiles(p); setLoaded(true); });
+    loadProfiles().then(p => {
+      setProfiles(p);
+      setLoaded(true);
+      syncPushRegistration(p).then(setPushStatus).catch(() => {});
+    });
     AsyncStorage.getItem(DISMISSED_KEY)
       .then(raw => setDismissed(raw ? (JSON.parse(raw) as string[]) : []))
       .catch(() => {});
@@ -570,9 +576,11 @@ export default function PushSlotsScreen({ journeys, assessments, onBack }: Props
     await saveProfiles(next);
     await scheduleNext24h(next).catch(() => {});
     const anyEnabled = next.some(p => p.enabled && profileLines(p).length);
+    const push = await syncPushRegistration(next, true).catch((): PushStatus => 'failed');
+    setPushStatus(push);
     if (anyEnabled) {
-      await registerPushSlotsTask().catch(() => {});
-      runAlertCheck(next).catch(() => {}); // a new alert should not wait for the next wake
+      await registerPushSlotsTask().catch(() => {}); // fallback if push isn't set up
+      runAlertCheck(next).catch(() => {}); // no-op while server push is on
     } else {
       await unregisterPushSlotsTask().catch(() => {});
     }
@@ -679,9 +687,11 @@ export default function PushSlotsScreen({ journeys, assessments, onBack }: Props
         </View>
 
         <Text style={styles.footnote}>
-          The app checks TfL when you open it and whenever iOS lets it run in the
-          background, so an alert can arrive late. It only alerts during each
-          alert's days and times.
+          {pushStatus === 'on'
+            ? "Alerts are sent from our server within about 5 minutes of TfL reporting a problem, even if the app is closed. Only each alert's lines, days and times are sent, never your journeys."
+            : pushStatus === 'failed'
+              ? "Couldn't reach the alert server, so the app is checking TfL itself for now: when you open it and when iOS lets it run in the background. An alert can arrive late."
+              : 'The app checks TfL when you open it and whenever iOS lets it run in the background, so an alert can arrive late.'}
         </Text>
       </ScrollView>
 

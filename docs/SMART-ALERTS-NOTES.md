@@ -64,6 +64,10 @@ New AsyncStorage keys: `tfl-alert-state-v2` (alert dedupe state, one small objec
   3. With an alert in its window on a disrupted line, opening the app fires one notification; reopening doesn't repeat it; tapping it opens the Status Board.
   4. An alert saved before this build still works and still gets its daily reminder.
 
-## Still not solved
+## Server push (added 17 Dec, second commit)
 
-Timeliness. Alerts still depend on the app being opened or iOS granting a background fetch. The fix is server push from the collector (it polls every 5 min already). That stores commute times against a push token, so it belongs with the GDPR work. See the analysis doc.
+Luke asked for server push so alerts arrive when the app hasn't been opened. It's a Cloudflare Worker in `push-worker/` that reuses `evaluate.ts`; the app registers its Expo push token and alerts with it, and the on-device check becomes the fallback. **It needs one-off Apple / Expo / Cloudflare setup before it works, and the Apple step must happen before this branch is merged** (the build now carries the push entitlement). Everything, including cost (£0), is in `docs/PUSH-ALERTS-SETUP.md`.
+
+Extra files: `push-worker/` (Worker, `wrangler.toml`), `app/src/disruptions/profile.ts` (pure profile model, split out of `push-slots.ts` so the Worker can bundle it), `app/src/disruptions/push-register.ts`, `app/src/config/push.ts`, `app/src/__tests__/push-worker.test.ts`. `evaluate.ts` now does all clock maths in Europe/London (the Worker runs in UTC). `app.json` gains the `expo-notifications` plugin.
+
+Checks after this commit: jest 15 suites, 225 tests pass; `tsc` still only the 13 errors on `main`; `push-worker` type-checks and `wrangler deploy --dry-run` bundles it (12.6 KiB); `expo prebuild` produces `aps-environment` in the entitlements.
